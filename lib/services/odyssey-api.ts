@@ -2,6 +2,7 @@ import 'server-only'
 import { and, eq, gte, lte } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import { customers, payments, sales, warranties } from '@/lib/db/schema'
+import { mapToOdysseyCategory } from '@/lib/constants/dares'
 import { normalizeNigerianPhone } from '@/lib/sms/bulksms'
 
 export type OdysseyPaymentRow = {
@@ -43,30 +44,6 @@ function toUtcIso(date: Date) {
 function e164Phone(raw?: string | null) {
   const normalized = normalizeNigerianPhone(raw || '')
   return normalized ? `+${normalized}` : ''
-}
-
-function odysseyCustomerCategory(category?: string | null, type?: string | null) {
-  const typeValue = (type || '').toLowerCase()
-  if (typeValue.includes('public')) return 'Public'
-  if (
-    typeValue.includes('commercial') ||
-    typeValue.includes('msme') ||
-    typeValue.includes('productive')
-  ) {
-    return 'Commercial'
-  }
-  if (typeValue.includes('residential')) return 'Residential'
-
-  const categoryValue = (category || '').toLowerCase()
-  if (categoryValue.includes('public')) return 'Public'
-  if (
-    categoryValue.includes('msme') ||
-    categoryValue.includes('farmer') ||
-    categoryValue.includes('commercial')
-  ) {
-    return 'Commercial'
-  }
-  return 'Residential'
 }
 
 function transactionType(paymentType: string, isPartial: boolean) {
@@ -137,7 +114,7 @@ export async function listOdysseyPayments(input: {
       customerAccountId: row.customer.id,
       customerName: row.customer.name,
       customerPhone: e164Phone(row.customer.phone || row.customer.guardianPhone),
-      customerCategory: odysseyCustomerCategory(
+      customerCategory: mapToOdysseyCategory(
         row.customer.customerCategory,
         row.customer.customerType || row.customer.businessType
       ),

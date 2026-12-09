@@ -14,6 +14,7 @@ import { TablePagination, usePagedList } from '@/components/common/TablePaginati
 import { getLgasForState } from '@/lib/constants/lgas'
 import { formatCurrency, formatDate, formatNumber } from '@/lib/utils/formatting'
 import { downloadCsv, rowsToCsv } from '@/lib/utils/csv'
+import { downloadExcelTable } from '@/lib/utils/export'
 import { cn } from '@/lib/utils'
 import type { OddyseaFilters, OddyseaPeriod, OddyseaReport } from '@/lib/types/oddysea'
 
@@ -174,6 +175,58 @@ export function ReportsPageClient({
     apply(next)
   }
 
+  function exportOdysseyConnections() {
+    const rows = report.odyssey_connections.map((row) => [
+      row.external_id,
+      row.customer_id,
+      row.customer_name,
+      row.gender,
+      row.customer_category,
+      row.customer_type,
+      row.address,
+      row.lga,
+      row.state,
+      row.phone,
+      row.alternate_phone,
+      row.latitude,
+      row.longitude,
+      row.payment_date,
+      row.model,
+      String(row.pv_capacity || ''),
+      row.type_of_payment,
+      String(row.retail_cost_ngn || 0),
+      String(row.cost_to_end_user_ngn || 0),
+      row.contract_duration,
+    ])
+    downloadExcelTable(
+      `odyssey-dares-sas-connections-${formatStamp(report.range.label)}.xls`,
+      'Connections',
+      [
+        'External ID (Serial No)',
+        'Customer ID',
+        'Customer Name',
+        'Gender of Primary Account Holder',
+        'Customer Category',
+        'Customer Type',
+        'Location (Address)',
+        'Location (LGA)',
+        'Location (State)',
+        'Phone Number',
+        'Alternate Phone number',
+        'Latitude',
+        'Longitude',
+        'Payment Date',
+        'Model',
+        'PV Capacity',
+        'Type of Payment',
+        'Retail Cost of System (NGN)',
+        'Cost to End User (NGN)',
+        'Contract Duration',
+      ],
+      rows
+    )
+  }
+
   function exportAll() {
     const stamp = formatStamp(report.range.label)
     downloadCsv(
@@ -214,10 +267,21 @@ export function ReportsPageClient({
         title="ODDYSEA Reports"
         description={`SHS subsidy reporting pack · ${report.range.label}${pending ? ' · updating…' : ''}`}
         actions={
-          <Button type="button" className="gap-2" onClick={exportAll}>
-            <Download className="size-4" />
-            Export all CSVs
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              className="gap-2"
+              disabled={!report.odyssey_connections.length}
+              onClick={exportOdysseyConnections}
+            >
+              <Download className="size-4" />
+              Odyssey Connections
+            </Button>
+            <Button type="button" variant="outline" className="gap-2" onClick={exportAll}>
+              <Download className="size-4" />
+              Export all CSVs
+            </Button>
+          </div>
         }
       />
 

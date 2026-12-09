@@ -21,8 +21,8 @@ import { SiteVerificationPanel } from '@/components/forms/SiteVerificationPanel'
 import { SerialBarcodeField } from '@/components/forms/SerialBarcodeField'
 import {
   DARES_CUSTOMER_CATEGORIES,
-  DARES_CUSTOMER_TYPES,
   DARES_GENDERS,
+  typesForCategory,
 } from '@/lib/constants/dares'
 import { GUARDIAN_RELATIONSHIPS, NIGERIAN_STATES } from '@/lib/constants/options'
 import { addLocalDays, toDateInputValue, todayInLagos } from '@/lib/paygo/schedule'
@@ -235,10 +235,10 @@ function emptyCustomerValues(): SaleFormValues['new_customer'] {
     city: '',
     state: '',
     lga: '',
-    business_type: DARES_CUSTOMER_TYPES[0],
+    business_type: '',
     gender: '',
     customer_category: '',
-    customer_type: DARES_CUSTOMER_TYPES[0],
+    customer_type: '',
     is_minor: false,
     guardian_name: '',
     guardian_phone: '',
@@ -266,10 +266,10 @@ function customerToFormValues(customer?: Customer | null): SaleFormValues['new_c
     city: customer.city || '',
     state: customer.state || '',
     lga: customer.lga || '',
-    business_type: customer.business_type || DARES_CUSTOMER_TYPES[0],
+    business_type: customer.business_type || '',
     gender: customer.gender || '',
     customer_category: customer.customer_category || '',
-    customer_type: customer.customer_type || customer.business_type || DARES_CUSTOMER_TYPES[0],
+    customer_type: customer.customer_type || customer.business_type || '',
     is_minor: Boolean(customer.is_minor),
     guardian_name: customer.guardian_name || '',
     guardian_phone: customer.guardian_phone || '',
@@ -543,6 +543,8 @@ export function SaleForm({
   const watchedItems = useWatch({ control, name: 'items' })
   const selectedState = useWatch({ control, name: 'new_customer.state' }) || ''
   const selectedLga = useWatch({ control, name: 'new_customer.lga' }) || ''
+  const selectedCategory = useWatch({ control, name: 'new_customer.customer_category' }) || ''
+  const customerTypeOptions = typesForCategory(selectedCategory)
   const firstProductId = watchedItems?.[0]?.product_id || ''
   const unlockKind = 'full' as const
   const unlockLabel = 'full unlock'
@@ -943,10 +945,10 @@ export function SaleForm({
         city: '',
         state: keepState,
         lga: keepLga,
-        business_type: DARES_CUSTOMER_TYPES[0],
+        business_type: '',
         gender: '',
         customer_category: '',
-        customer_type: DARES_CUSTOMER_TYPES[0],
+        customer_type: '',
         is_minor: false,
         guardian_name: '',
         guardian_phone: '',
@@ -1580,10 +1582,10 @@ export function SaleForm({
         city: '',
         state: keepState,
         lga: keepLga,
-        business_type: DARES_CUSTOMER_TYPES[0],
+        business_type: '',
         gender: '',
         customer_category: '',
-        customer_type: DARES_CUSTOMER_TYPES[0],
+        customer_type: '',
         is_minor: false,
         guardian_name: '',
         guardian_phone: '',
@@ -1680,7 +1682,14 @@ export function SaleForm({
                   <Label htmlFor="new_customer.customer_category">Customer category</Label>
                   <Select
                     id="new_customer.customer_category"
-                    {...register('new_customer.customer_category')}
+                    {...register('new_customer.customer_category', {
+                      onChange: (e) => {
+                        const next = e.target.value
+                        setValue('new_customer.customer_category', next, { shouldDirty: true })
+                        setValue('new_customer.customer_type', '', { shouldDirty: true })
+                        setValue('new_customer.business_type', '', { shouldDirty: true })
+                      },
+                    })}
                   >
                     <option value="">Select…</option>
                     {DARES_CUSTOMER_CATEGORIES.map((c) => (
@@ -1711,7 +1720,7 @@ export function SaleForm({
                     })}
                   >
                     <option value="">Select…</option>
-                    {DARES_CUSTOMER_TYPES.map((t) => (
+                    {customerTypeOptions.map((t) => (
                       <option key={t} value={t}>
                         {t}
                       </option>

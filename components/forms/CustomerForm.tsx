@@ -16,8 +16,8 @@ import { SoftDuplicateAlert } from '@/components/forms/SoftDuplicateAlert'
 import { useOfflineSyncOptional } from '@/components/offline/offline-sync-context'
 import {
   DARES_CUSTOMER_CATEGORIES,
-  DARES_CUSTOMER_TYPES,
   DARES_GENDERS,
+  typesForCategory,
 } from '@/lib/constants/dares'
 import { BUSINESS_TYPES, GUARDIAN_RELATIONSHIPS, NIGERIAN_STATES } from '@/lib/constants/options'
 import { getLgasForState } from '@/lib/constants/lgas'
@@ -132,6 +132,8 @@ export function CustomerForm({
 
   const selectedState = useWatch({ control, name: 'state' })
   const selectedLga = useWatch({ control, name: 'lga' })
+  const selectedCategory = useWatch({ control, name: 'customer_category' }) || ''
+  const customerTypeOptions = typesForCategory(selectedCategory)
   const isMinor = useWatch({ control, name: 'is_minor' })
   const watchedName = useWatch({ control, name: 'name' }) || ''
   const watchedPhone = useWatch({ control, name: 'phone' }) || ''
@@ -544,7 +546,15 @@ export function CustomerForm({
 
           <div>
             <Label htmlFor="customer_category">Customer category</Label>
-            <Select id="customer_category" {...register('customer_category')}>
+            <Select
+              id="customer_category"
+              {...register('customer_category', {
+                onChange: (e) => {
+                  setValue('customer_category', e.target.value, { shouldDirty: true })
+                  setValue('customer_type', '', { shouldDirty: true })
+                },
+              })}
+            >
               <option value="">Select…</option>
               {DARES_CUSTOMER_CATEGORIES.map((c) => (
                 <option key={c} value={c}>
@@ -558,7 +568,7 @@ export function CustomerForm({
             <Label htmlFor="customer_type">Customer type</Label>
             <Select id="customer_type" {...register('customer_type')}>
               <option value="">Select…</option>
-              {DARES_CUSTOMER_TYPES.map((t) => (
+              {customerTypeOptions.map((t) => (
                 <option key={t} value={t}>
                   {t}
                 </option>

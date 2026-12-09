@@ -64,6 +64,28 @@ export type OddyseaReport = {
     sale_status: string
     total_amount: number
   }[]
+  odyssey_connections: {
+    external_id: string
+    customer_id: string
+    customer_name: string
+    gender: string
+    customer_category: string
+    customer_type: string
+    address: string
+    lga: string
+    state: string
+    phone: string
+    alternate_phone: string
+    latitude: string
+    longitude: string
+    payment_date: string
+    model: string
+    pv_capacity: number
+    type_of_payment: string
+    retail_cost_ngn: number
+    cost_to_end_user_ngn: number
+    contract_duration: string
+  }[]
   subsidy_claim_summary: {
     by_tier: {
       subsidy_level: string

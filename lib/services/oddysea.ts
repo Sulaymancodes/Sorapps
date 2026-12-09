@@ -17,6 +17,8 @@ import {
   SUBSIDY_LABELS,
   type SubsidyLevel,
 } from '@/lib/constants/deployment-areas'
+import { composeDaresAddress, mapToOdysseyCategory } from '@/lib/constants/dares'
+import { normalizeNigerianPhone } from '@/lib/sms/bulksms'
 import {
   parseDashboardFilters,
   resolveDashboardRange,
@@ -57,6 +59,11 @@ function inRange(date: Date, start: Date, end: Date) {
 
 function normalize(value?: string | null) {
   return (value || '').trim().toLowerCase()
+}
+
+function formatOdysseyPhone(raw?: string | null) {
+  const normalized = normalizeNigerianPhone(raw || '')
+  return normalized ? `+${normalized}` : (raw || '').trim()
 }
 
 export function parseOddyseaFilters(
@@ -311,6 +318,61 @@ export async function getOddyseaReport(filters: OddyseaFilters): Promise<Oddysea
       }
     })
 
+  const odyssey_connections = periodSales.flatMap((row) => {
+    const units = sales_inventory.filter((item) => item.sale_id === row.sale.id)
+    const rows = units.length
+      ? units
+      : [
+          {
+            serial_number: '',
+            model_number: '',
+            pv_capacity_wp: 0,
+          },
+        ]
+    const paidAt = row.sale.date instanceof Date ? row.sale.date : new Date(row.sale.date)
+    const paymentDate = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Lagos',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(paidAt)
+    const address =
+      composeDaresAddress({
+        house_number: row.customer.addressHouseNumber,
+        building_features: row.customer.addressBuildingFeatures,
+        street: row.customer.addressStreet,
+        landmark: row.customer.addressLandmark,
+        fallback: row.customer.address || `${row.customer.city}, ${row.customer.lga}`,
+      }) || `${row.customer.city}, ${row.customer.lga}`
+    const category = mapToOdysseyCategory(
+      row.customer.customerCategory,
+      row.customer.customerType || row.customer.businessType
+    )
+
+    return rows.map((unit) => ({
+      external_id: unit.serial_number || '',
+      customer_id: row.customer.id,
+      customer_name: row.customer.name,
+      gender: row.customer.gender || '',
+      customer_category: category,
+      customer_type: row.customer.customerType || row.customer.businessType || '',
+      address,
+      lga: row.customer.lga,
+      state: row.customer.state,
+      phone: formatOdysseyPhone(row.customer.phone || row.customer.guardianPhone),
+      alternate_phone: formatOdysseyPhone(row.customer.alternatePhone),
+      latitude: row.sale.latitude != null ? String(row.sale.latitude) : '',
+      longitude: row.sale.longitude != null ? String(row.sale.longitude) : '',
+      payment_date: paymentDate,
+      model: unit.model_number || '',
+      pv_capacity: unit.pv_capacity_wp || 0,
+      type_of_payment: row.sale.paymentType === 'full' ? 'Outright' : 'Installment',
+      retail_cost_ngn: row.sale.retailCostNgn || row.sale.totalAmount,
+      cost_to_end_user_ngn: row.sale.costToEndUserNgn || row.sale.totalAmount,
+      contract_duration: row.sale.paymentType === 'full' ? '0' : String(row.sale.installmentWeeks || 0),
+    }))
+  })
+
   const payment_tracking = paymentRows
     .filter((p) => {
       if (!saleIds.has(p.saleId)) return false
@@ -456,6 +518,7 @@ export async function getOddyseaReport(filters: OddyseaFilters): Promise<Oddysea
       outstanding_issues: outstanding_issues.length,
     },
     shs_connections,
+    odyssey_connections,
     subsidy_claim_summary: {
       by_tier: [...tierMap.values()].sort((a, b) => a.subsidy_level.localeCompare(b.subsidy_level)),
       by_state: [...stateMap.values()].sort((a, b) => b.connections - a.connections),

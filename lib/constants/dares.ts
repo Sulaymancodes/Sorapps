@@ -1,26 +1,35 @@
 /**
  * DARES / Odyssey claim dropdowns (PMU-aligned).
- * Values are fixed lists for agents — update if REA publishes a revised template.
+ * Customer category/type match the Odyssey Connections template.
  */
 
-export const DARES_GENDERS = ['Male', 'Female', 'Prefer not to say'] as const
+export const DARES_GENDERS = ['Male', 'Female'] as const
 
-export const DARES_CUSTOMER_CATEGORIES = [
-  'Household',
-  'MSME',
-  'Public Institution',
-  'Farmer',
-  'Other',
-] as const
+/** Odyssey Connections: Residential | Commercial | Public */
+export const DARES_CUSTOMER_CATEGORIES = ['Residential', 'Commercial', 'Public'] as const
 
-/** Customer Type — PIM examples: Anchor, Productive, Residential, Public, Commercial */
+export const DARES_CUSTOMER_TYPES_BY_CATEGORY = {
+  Residential: ['Small Household', 'Medium Household', 'Large Household'],
+  Commercial: [
+    'Kiosks',
+    'Retailers',
+    'Food Vendors',
+    'Local Tailors',
+    'Barbers/Hairdressers',
+    'Chemist/Pharmacy',
+  ],
+  Public: [
+    'Religious Centers',
+    'Clinics/Primary Health Care',
+    'Community Buildings',
+    'School/Learning Centers',
+  ],
+} as const
+
 export const DARES_CUSTOMER_TYPES = [
-  'Residential',
-  'Commercial',
-  'Productive Use',
-  'Anchor',
-  'Public',
-  'MSME',
+  ...DARES_CUSTOMER_TYPES_BY_CATEGORY.Residential,
+  ...DARES_CUSTOMER_TYPES_BY_CATEGORY.Commercial,
+  ...DARES_CUSTOMER_TYPES_BY_CATEGORY.Public,
 ] as const
 
 export const DARES_TYPES_OF_PAYMENT = [
@@ -45,6 +54,54 @@ export type DaresCustomerCategory = (typeof DARES_CUSTOMER_CATEGORIES)[number]
 export type DaresCustomerType = (typeof DARES_CUSTOMER_TYPES)[number]
 export type DaresTypeOfPayment = (typeof DARES_TYPES_OF_PAYMENT)[number]
 export type DaresPaymentPlan = (typeof DARES_PAYMENT_PLANS)[number]
+
+export function typesForCategory(category: string): readonly string[] {
+  if (category === 'Residential' || category === 'Commercial' || category === 'Public') {
+    return DARES_CUSTOMER_TYPES_BY_CATEGORY[category]
+  }
+  return DARES_CUSTOMER_TYPES
+}
+
+export function mapToOdysseyCategory(
+  category?: string | null,
+  type?: string | null
+): DaresCustomerCategory {
+  const typeValue = (type || '').toLowerCase()
+  if (
+    typeValue.includes('public') ||
+    typeValue.includes('clinic') ||
+    typeValue.includes('school') ||
+    typeValue.includes('religious') ||
+    typeValue.includes('community')
+  ) {
+    return 'Public'
+  }
+  if (
+    typeValue.includes('kiosk') ||
+    typeValue.includes('retail') ||
+    typeValue.includes('vendor') ||
+    typeValue.includes('tailor') ||
+    typeValue.includes('barber') ||
+    typeValue.includes('chemist') ||
+    typeValue.includes('commercial') ||
+    typeValue.includes('msme')
+  ) {
+    return 'Commercial'
+  }
+
+  const categoryValue = (category || '').toLowerCase()
+  if (categoryValue === 'residential' || categoryValue === 'household') return 'Residential'
+  if (categoryValue.includes('public')) return 'Public'
+  if (
+    categoryValue.includes('msme') ||
+    categoryValue.includes('farmer') ||
+    categoryValue.includes('commercial') ||
+    categoryValue === 'other'
+  ) {
+    return 'Commercial'
+  }
+  return 'Residential'
+}
 
 /** Build Odyssey-style Location (Address) from structured parts. */
 export function composeDaresAddress(parts: {
