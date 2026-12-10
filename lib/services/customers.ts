@@ -45,6 +45,15 @@ function assertContactRules(input: CustomerInput) {
   if (!(input.gender || '').trim()) throw new Error('Select gender of primary account holder')
   if (!(input.customer_category || '').trim()) throw new Error('Select customer category')
   if (!(input.customer_type || '').trim()) throw new Error('Select customer type')
+  if (!(input.address_building_features || '').trim()) {
+    throw new Error('Enter distinct building features for Location (Address)')
+  }
+  if (!(input.address_street || '').trim()) {
+    throw new Error('Enter street name or identifying features for Location (Address)')
+  }
+  if (!(input.address_landmark || '').trim()) {
+    throw new Error('Enter the nearest landmark for Location (Address)')
+  }
 
   if (isMinor) {
     if (!guardianName) throw new Error('Enter the parent/guardian name for a minor beneficiary')

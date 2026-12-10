@@ -32,13 +32,8 @@ export const DARES_CUSTOMER_TYPES = [
   ...DARES_CUSTOMER_TYPES_BY_CATEGORY.Public,
 ] as const
 
-export const DARES_TYPES_OF_PAYMENT = [
-  'Cash',
-  'Mobile Money',
-  'Bank Transfer',
-  'PAYGO',
-  'Other',
-] as const
+/** Odyssey / PMU Type of Payment dropdown */
+export const DARES_TYPES_OF_PAYMENT = ['Outright', 'Installment'] as const
 
 export const DARES_PAYMENT_PLANS = [
   'Full Payment',
@@ -49,11 +44,49 @@ export const DARES_PAYMENT_PLANS = [
   'Custom Installment',
 ] as const
 
+export const CUSTOM_PAYGO_INTERVALS = [
+  { days: 3, label: 'Every 3 days' },
+  { days: 5, label: 'Every 5 days' },
+  { days: 10, label: 'Every 10 days' },
+  { days: 15, label: 'Every 15 days' },
+  { days: 21, label: 'Every 21 days' },
+  { days: 45, label: 'Every 45 days' },
+  { days: 60, label: 'Every 60 days' },
+] as const
+
+export const PAYGO_PAYMENT_COUNTS = [6, 8, 10, 12, 18, 24] as const
+
 export type DaresGender = (typeof DARES_GENDERS)[number]
 export type DaresCustomerCategory = (typeof DARES_CUSTOMER_CATEGORIES)[number]
 export type DaresCustomerType = (typeof DARES_CUSTOMER_TYPES)[number]
 export type DaresTypeOfPayment = (typeof DARES_TYPES_OF_PAYMENT)[number]
 export type DaresPaymentPlan = (typeof DARES_PAYMENT_PLANS)[number]
+
+export function normalizeDaresTypeOfPayment(
+  value?: string | null,
+  paymentType?: string | null
+): DaresTypeOfPayment {
+  const raw = (value || '').trim()
+  if (raw === 'Outright' || raw === 'Installment') return raw
+  if (raw === 'PAYGO' || paymentType === 'installment') return 'Installment'
+  return 'Outright'
+}
+
+/** Days between PAYGO collections for a DARES payment plan. */
+export function intervalDaysForPaymentPlan(plan?: string | null): number | null {
+  switch ((plan || '').trim()) {
+    case 'Daily':
+      return 1
+    case 'Weekly':
+      return 7
+    case 'Bi-weekly':
+      return 14
+    case 'Monthly':
+      return 30
+    default:
+      return null
+  }
+}
 
 export function typesForCategory(category: string): readonly string[] {
   if (category === 'Residential' || category === 'Commercial' || category === 'Public') {

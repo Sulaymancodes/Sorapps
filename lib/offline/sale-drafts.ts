@@ -66,6 +66,9 @@ export type SaleDraftFormValues = {
   retail_cost_ngn: number
   cost_to_end_user_ngn: number
   downpayment_amount_ngn: number
+  installment_amount_ngn: number
+  paygo_payment_count?: number
+  payment_date: string
   items: { product_id: string; quantity: number; serial_number: string }[]
   unlock_pin?: string
 }

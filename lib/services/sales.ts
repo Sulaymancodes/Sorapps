@@ -35,12 +35,15 @@ import { serialLookupKey, parseDeviceSerials, soldSerialMessage } from '@/lib/ut
 import { evaluateDeploymentArea, sameGpsPoint } from '@/lib/utils/gps'
 import {
   buildInstallmentsByInterval,
+  buildPaygoInstallments,
   isValidIntervalDays,
   parseDateInput,
   startOfLocalDay,
   todayInLagos,
   toDateInputValue,
 } from '@/lib/paygo/schedule'
+import { intervalDaysForPaymentPlan, normalizeDaresTypeOfPayment } from '@/lib/constants/dares'
+import { calculateValidityDays } from '@/lib/paygo/validity'
 
 /** Single paid-in-full installment for cash / full payment sales (not PAYGO). */
 function buildFullPaymentInstallment(
@@ -438,39 +441,53 @@ export async function createSale(
     throw new Error('Enter cost to end user (NGN)')
   }
   const downpayment = Math.max(0, Math.round(Number(input.downpayment_amount_ngn) || 0))
-  if (input.payment_type === 'installment' && downpayment < 0) {
-    throw new Error('Enter a valid downpayment amount')
-  }
+  const installmentAmount = Math.max(0, Math.round(Number(input.installment_amount_ngn) || 0))
+  const typeOfPayment = normalizeDaresTypeOfPayment(
+    input.dares_type_of_payment,
+    input.payment_type
+  )
+  const payment_type: PaymentType =
+    typeOfPayment === 'Installment' ? 'installment' : 'full'
 
-  // Validate PAYGO dates before any DB writes (avoids orphan customers on failure)
+  const saleDate = input.date?.trim() ? parseDateInput(input.date) : todayInLagos()
+  if (Number.isNaN(saleDate.getTime())) {
+    throw new Error('Enter a valid payment date')
+  }
+  const startDay = startOfLocalDay(saleDate)
+
   let installment_interval_days: number | null = null
   let plan_end_date: Date | null = null
   let installment_weeks: number | null = null
-  const startDay = todayInLagos()
 
-  if (input.payment_type === 'installment') {
-    const interval = Math.round(Number(input.installment_interval_days))
+  if (payment_type === 'installment') {
+    if ((input.dares_payment_plan || '').trim() === 'Full Payment') {
+      throw new Error('Select Daily, Weekly, Bi-weekly, Monthly, or Custom Installment for PAYGO')
+    }
+    const interval =
+      intervalDaysForPaymentPlan(input.dares_payment_plan) ??
+      Math.round(Number(input.installment_interval_days))
     if (!isValidIntervalDays(interval)) {
       throw new Error('Payment interval must be a whole number of days between 1 and 365')
     }
     installment_interval_days = interval
-
-    if (!input.plan_end_date?.trim()) {
-      throw new Error('Choose a plan end date')
+    if (downpayment >= costToEndUser) {
+      throw new Error('PAYGO downpayment must be less than the cost to end user')
     }
-    const parsedEnd = parseDateInput(input.plan_end_date)
-    if (Number.isNaN(parsedEnd.getTime())) {
-      throw new Error('Invalid plan end date')
+    if (installmentAmount <= 0) {
+      throw new Error('Enter the installment amount for this PAYGO plan')
     }
-    if (parsedEnd.getTime() <= startDay.getTime()) {
-      throw new Error(
-        `Plan end date must be after the sale date (sale date is ${toDateInputValue(startDay)}; pick a later end date)`
-      )
+    const preview = buildPaygoInstallments({
+      total: costToEndUser,
+      downpayment,
+      installmentAmount,
+      intervalDays: interval,
+      startDate: startDay,
+    })
+    plan_end_date = preview[preview.length - 1]?.due_date ?? null
+    if (plan_end_date) {
+      const spanDays = Math.round((plan_end_date.getTime() - startDay.getTime()) / 86400000)
+      installment_weeks = Math.max(1, Math.ceil(spanDays / 7))
     }
-    plan_end_date = parsedEnd
-
-    const spanDays = Math.round((plan_end_date.getTime() - startDay.getTime()) / 86400000)
-    installment_weeks = Math.max(1, Math.ceil(spanDays / 7))
   }
 
   const gpsCheckForNewCustomer = input.new_customer
@@ -588,17 +605,17 @@ export async function createSale(
     const afterDiscount = subtotal - discountAmount
     const vat_amount = 0
     const transport_cost = Math.max(0, Math.round(input.transport_cost || 0))
-    const total_amount = Math.round(afterDiscount + vat_amount + transport_cost)
+    const total_amount = costToEndUser
     const cost = items.reduce((sum, item) => {
       const product = productMap.get(item.product_id)
       return sum + (product?.cost || 0) * item.quantity
     }, 0)
     const profit = total_amount - cost - transport_cost
 
-    const payment_type = input.payment_type
     const payment_method = input.payment_method || 'cash'
     const isFullyPaid = payment_type === 'full'
     const now = new Date()
+    const amountPaidAtSale = isFullyPaid ? total_amount : downpayment
 
     const existingSales = await tx.select({ id: sales.id }).from(sales)
     const existingInvoices = await tx.select({ id: invoices.id }).from(invoices)
@@ -633,7 +650,6 @@ export async function createSale(
       0,
       Math.round(Number(input.retail_cost_ngn) || total_amount)
     )
-    const amountPaidAtSale = isFullyPaid ? total_amount : downpayment
 
     for (const item of items) {
       const product = productMap.get(item.product_id)!
@@ -652,7 +668,7 @@ export async function createSale(
       .values({
         id: saleId,
         customerId,
-        date: now,
+        date: saleDate,
         status: isFullyPaid
           ? 'paid'
           : amountPaidAtSale > 0
@@ -700,16 +716,17 @@ export async function createSale(
     const installmentList = (
       isFullyPaid
         ? buildFullPaymentInstallment(total_amount, startDay, saleIndexLabel)
-        : buildInstallmentsByInterval({
+        : buildPaygoInstallments({
             total: total_amount,
-            startDate: startDay,
-            endDate: plan_end_date!,
+            downpayment,
+            installmentAmount,
             intervalDays: installment_interval_days!,
+            startDate: startDay,
             saleIndexLabel,
           })
     ).map((inst) =>
       isFullyPaid
-        ? { ...inst, status: 'paid' as const, paid_date: now, reminder: false }
+        ? { ...inst, status: 'paid' as const, paid_date: saleDate, reminder: false }
         : inst
     )
 
@@ -722,11 +739,11 @@ export async function createSale(
         invoiceNumber,
         saleId,
         customerId,
-        issueDate: now,
-        dueDate: isFullyPaid ? now : lastDue,
-        status: isFullyPaid ? 'paid' : 'sent',
+        issueDate: saleDate,
+        dueDate: isFullyPaid ? saleDate : lastDue,
+        status: isFullyPaid ? 'paid' : amountPaidAtSale > 0 ? 'partial' : 'sent',
         totalAmount: total_amount,
-        paidAmount: isFullyPaid ? total_amount : 0,
+        paidAmount: amountPaidAtSale,
       })
       .returning()
 
@@ -770,7 +787,7 @@ export async function createSale(
         amount: inst.amount,
         paidAmount: isFullyPaid ? inst.amount : 0,
         dueDate: inst.due_date,
-        paidDate: isFullyPaid ? now : null,
+        paidDate: isFullyPaid ? saleDate : null,
         status: inst.status,
         reminder: Boolean(inst.reminder),
       }))
@@ -785,42 +802,33 @@ export async function createSale(
       )
       const primaryInst = installmentList[0]
       const payAmount = isFullyPaid ? total_amount : downpayment
+      const paygoValidity = !isFullyPaid
+        ? calculateValidityDays({
+            amount_paid: payAmount,
+            expected_amount: installmentAmount || primaryInst?.amount || payAmount,
+            base_validity_days: installment_interval_days || 7,
+          })
+        : null
       await tx.insert(payments).values({
         id: paymentId,
         invoiceId,
         saleId,
         customerId,
         scheduleId,
-        installmentId: primaryInst?.id ?? null,
+        installmentId: isFullyPaid ? primaryInst?.id ?? null : null,
         amount: payAmount,
-        date: now,
+        date: saleDate,
         method: payment_method,
         reference: paymentId,
         bank: '',
         status: 'success',
         paymentType: payment_type,
-        weekNumber: primaryInst?.week_number ?? 1,
+        weekNumber: isFullyPaid ? primaryInst?.week_number ?? 1 : null,
         isPartial: !isFullyPaid,
-        expectedAmount: isFullyPaid ? total_amount : primaryInst?.amount ?? payAmount,
+        expectedAmount: isFullyPaid ? total_amount : installmentAmount || payAmount,
+        validityDays: paygoValidity?.validity_days ?? null,
         notes: isFullyPaid ? 'Recorded at sale creation' : 'Downpayment at sale creation',
       })
-
-      if (!isFullyPaid && primaryInst) {
-        const paidOnFirst = Math.min(payAmount, primaryInst.amount)
-        await tx
-          .update(installments)
-          .set({
-            paidAmount: paidOnFirst,
-            paidDate: paidOnFirst >= primaryInst.amount ? now : null,
-            status:
-              paidOnFirst >= primaryInst.amount
-                ? 'paid'
-                : paidOnFirst > 0
-                  ? 'partial'
-                  : 'pending',
-          })
-          .where(eq(installments.id, primaryInst.id))
-      }
     }
 
     let movCounter = Math.max(
@@ -855,7 +863,7 @@ export async function createSale(
         totalPurchases: sql`${customers.totalPurchases} + ${total_amount}`,
         outstandingBalance: isFullyPaid
           ? sql`${customers.outstandingBalance}`
-          : sql`${customers.outstandingBalance} + ${total_amount}`,
+          : sql`${customers.outstandingBalance} + ${Math.max(0, total_amount - amountPaidAtSale)}`,
       })
       .where(eq(customers.id, customer.id))
 
@@ -1162,6 +1170,17 @@ export async function updateSale(
           input.notes.trim() ||
           existing.notes ||
           (payment_type === 'full' ? 'Full payment' : 'Installment payment'),
+        ...(input.date?.trim()
+          ? {
+              date: (() => {
+                const parsed = parseDateInput(input.date)
+                if (Number.isNaN(parsed.getTime())) {
+                  throw new Error('Enter a valid payment date')
+                }
+                return parsed
+              })(),
+            }
+          : {}),
         daresTypeOfPayment: (input.dares_type_of_payment || existing.daresTypeOfPayment || '').trim(),
         daresPaymentPlan: (input.dares_payment_plan || existing.daresPaymentPlan || '').trim(),
         retailCostNgn: Math.max(0, Math.round(Number(input.retail_cost_ngn) || total_amount)),

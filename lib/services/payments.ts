@@ -282,6 +282,7 @@ export async function recordPayment(
     const validity = calculateValidityDays({
       amount_paid: amount,
       expected_amount: expectedAmount,
+      base_validity_days: sale.installmentIntervalDays || undefined,
     })
 
     let remaining = amount

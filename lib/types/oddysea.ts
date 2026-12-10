@@ -84,6 +84,9 @@ export type OddyseaReport = {
     type_of_payment: string
     retail_cost_ngn: number
     cost_to_end_user_ngn: number
+    payment_plan: string
+    downpayment_amount_ngn: number
+    installment_amount_ngn: number
     contract_duration: string
   }[]
   subsidy_claim_summary: {

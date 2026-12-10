@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { useFieldArray, useForm, useWatch } from 'react-hook-form'
+import { useFieldArray, useForm, useWatch, type FieldErrors, type FieldPath } from 'react-hook-form'
 import { useRouter } from 'next/navigation'
 import {
   Plus,
@@ -22,10 +22,23 @@ import { SerialBarcodeField } from '@/components/forms/SerialBarcodeField'
 import {
   DARES_CUSTOMER_CATEGORIES,
   DARES_GENDERS,
+  CUSTOM_PAYGO_INTERVALS,
+  DARES_PAYMENT_PLANS,
+  DARES_TYPES_OF_PAYMENT,
+  PAYGO_PAYMENT_COUNTS,
+  intervalDaysForPaymentPlan,
+  normalizeDaresTypeOfPayment,
   typesForCategory,
 } from '@/lib/constants/dares'
 import { GUARDIAN_RELATIONSHIPS, NIGERIAN_STATES } from '@/lib/constants/options'
-import { addLocalDays, toDateInputValue, todayInLagos } from '@/lib/paygo/schedule'
+import {
+  addLocalDays,
+  installmentAmountFromCount,
+  parseDateInput,
+  previewPaygoPlan,
+  toDateInputValue,
+  todayInLagos,
+} from '@/lib/paygo/schedule'
 import { getLgasForState } from '@/lib/constants/lgas'
 import { checkSoldSerialsAction, createSaleAction, updateSaleAction } from '@/app/actions/sales'
 import { resolveUnlockPinAction } from '@/app/actions/unlocks'
@@ -34,8 +47,16 @@ import {
   scanBeneficiaryDuplicatesAction,
 } from '@/app/actions/customers'
 import { SoftDuplicateAlert } from '@/components/forms/SoftDuplicateAlert'
+import { SaleFormIssues } from '@/components/forms/SaleFormIssues'
+import {
+  collectSaleSubmitIssues,
+  isRhfSaleField,
+  SALE_FIELD_LABELS,
+  type SaleSubmitIssue,
+} from '@/lib/forms/sale-form-validation'
 import { OfflineDraftSavedModal } from '@/components/offline/OfflineDraftSavedModal'
 import { formatCurrency, formatDate } from '@/lib/utils/formatting'
+import { formatGpsCoord } from '@/lib/utils/gps'
 import { cn } from '@/lib/utils'
 import {
   deleteSaleDraft,
@@ -194,28 +215,93 @@ type SaleFormValues = {
   retail_cost_ngn: number
   cost_to_end_user_ngn: number
   downpayment_amount_ngn: number
+  installment_amount_ngn: number
+  paygo_payment_count: number
+  payment_date: string
   items: { product_id: string; quantity: number; serial_number: string }[]
 }
 
-function daresClaimFromSale(
-  paymentType: PaymentType,
-  paymentMethod: SaleFormValues['payment_method'],
-  productTotal: number
-) {
+function daresClaimFromForm(values: SaleFormValues, productTotal: number) {
   const total = Math.max(1, Math.round(productTotal) || 1)
+  const typeOfPayment = normalizeDaresTypeOfPayment(
+    values.dares_type_of_payment,
+    values.payment_type
+  )
+  const paymentPlan =
+    values.dares_payment_plan.trim() ||
+    (typeOfPayment === 'Outright' ? 'Full Payment' : 'Custom Installment')
+  const costToEndUser = Math.max(1, Math.round(Number(values.cost_to_end_user_ngn) || total))
+  const retailCost = Math.max(costToEndUser, Math.round(Number(values.retail_cost_ngn) || total))
+  const outright = typeOfPayment === 'Outright' || paymentPlan === 'Full Payment'
+  const downpayment = outright
+    ? costToEndUser
+    : Math.max(0, Math.round(Number(values.downpayment_amount_ngn) || 0))
+  const installmentAmount = outright
+    ? 0
+    : Math.max(0, Math.round(Number(values.installment_amount_ngn) || 0))
   return {
-    dares_type_of_payment:
-      paymentType === 'installment'
-        ? 'PAYGO'
-        : paymentMethod === 'bank_transfer'
-          ? 'Bank Transfer'
-          : paymentMethod === 'cash'
-            ? 'Cash'
-            : 'Other',
-    dares_payment_plan: paymentType === 'full' ? 'Full Payment' : 'Custom Installment',
-    retail_cost_ngn: total,
-    cost_to_end_user_ngn: total,
-    downpayment_amount_ngn: paymentType === 'full' ? total : 0,
+    dares_type_of_payment: typeOfPayment,
+    dares_payment_plan: paymentPlan,
+    retail_cost_ngn: retailCost,
+    cost_to_end_user_ngn: costToEndUser,
+    downpayment_amount_ngn: downpayment,
+    installment_amount_ngn: installmentAmount,
+  }
+}
+
+function salePaymentFields(values: SaleFormValues, productTotal: number) {
+  const claim = daresClaimFromForm(values, productTotal)
+  const isPaygo = claim.dares_type_of_payment === 'Installment'
+  const interval =
+    intervalDaysForPaymentPlan(claim.dares_payment_plan) ??
+    Math.max(1, Math.round(Number(values.installment_interval_days) || 7))
+  const preview = isPaygo
+    ? previewPaygoPlan({
+        total: claim.cost_to_end_user_ngn,
+        downpayment: claim.downpayment_amount_ngn,
+        installmentAmount: claim.installment_amount_ngn,
+        intervalDays: interval,
+        startDate: values.payment_date?.trim()
+          ? parseDateInput(values.payment_date)
+          : todayInLagos(),
+      })
+    : null
+  return {
+    ...claim,
+    payment_type: (isPaygo ? 'installment' : 'full') as PaymentType,
+    installment_interval_days: isPaygo ? interval : undefined,
+    plan_end_date: preview ? toDateInputValue(preview.last_due) : undefined,
+  }
+}
+
+function saleCustomerPayload(nc: SaleFormValues['new_customer']) {
+  return {
+    name: nc.name.trim(),
+    email: '',
+    phone: nc.phone.trim(),
+    alternate_phone: nc.alternate_phone.trim(),
+    nin: digitsOnly(nc.nin),
+    bvn: '',
+    address: '',
+    address_house_number: (nc.address_house_number || '').trim(),
+    address_building_features: (nc.address_building_features || '').trim(),
+    address_street: (nc.address_street || '').trim(),
+    address_landmark: (nc.address_landmark || '').trim(),
+    city: nc.city.trim(),
+    state: nc.state.trim(),
+    lga: nc.lga.trim(),
+    business_type: nc.customer_type || nc.business_type,
+    gender: nc.gender.trim(),
+    customer_category: nc.customer_category.trim(),
+    customer_type: nc.customer_type.trim(),
+    credit_limit: 0,
+    is_minor: Boolean(nc.is_minor),
+    guardian_name: nc.is_minor ? (nc.guardian_name || '').trim() : '',
+    guardian_phone: nc.is_minor ? (nc.guardian_phone || '').trim() : '',
+    guardian_relationship: nc.is_minor ? (nc.guardian_relationship || '').trim() : '',
+    next_of_kin_name: nc.is_minor ? (nc.next_of_kin_name || '').trim() : '',
+    next_of_kin_phone: nc.is_minor ? (nc.next_of_kin_phone || '').trim() : '',
+    next_of_kin_relationship: nc.is_minor ? (nc.next_of_kin_relationship || '').trim() : '',
   }
 }
 
@@ -478,6 +564,9 @@ export function SaleForm({
   const [softMatches, setSoftMatches] = useState<SoftDuplicateMatch[]>([])
   const [softAcknowledged, setSoftAcknowledged] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
+  const [submitIssues, setSubmitIssues] = useState<SaleSubmitIssue[]>([])
+  const [gpsMismatchAck, setGpsMismatchAck] = useState(false)
+  const [locationMismatchAck, setLocationMismatchAck] = useState(false)
   const [documents, setDocuments] = useState<PendingDocument[]>([])
   const [activeDraftId, setActiveDraftId] = useState<string | undefined>(draftId)
   const [draftSavedOpen, setDraftSavedOpen] = useState(false)
@@ -523,11 +612,17 @@ export function SaleForm({
       discount_percent: sale?.discount_percent || 0,
       transport_cost: sale?.transport_cost || 0,
       notes: sale?.notes || '',
-      dares_type_of_payment: sale?.dares_type_of_payment || '',
+      dares_type_of_payment: normalizeDaresTypeOfPayment(
+        sale?.dares_type_of_payment,
+        sale?.payment_type || 'full'
+      ),
       dares_payment_plan: sale?.dares_payment_plan || 'Full Payment',
       retail_cost_ngn: sale?.retail_cost_ngn || 0,
       cost_to_end_user_ngn: sale?.cost_to_end_user_ngn || 0,
       downpayment_amount_ngn: sale?.downpayment_amount_ngn || 0,
+      installment_amount_ngn: 0,
+      paygo_payment_count: 12,
+      payment_date: toDateInputValue(asDate(sale?.date) || todayInLagos()),
       items:
         initialItems && initialItems.length
           ? initialItems.map((item) => ({
@@ -545,9 +640,21 @@ export function SaleForm({
   const selectedLga = useWatch({ control, name: 'new_customer.lga' }) || ''
   const selectedCategory = useWatch({ control, name: 'new_customer.customer_category' }) || ''
   const customerTypeOptions = typesForCategory(selectedCategory)
+  const daresTypeOfPayment = useWatch({ control, name: 'dares_type_of_payment' }) || 'Outright'
+  const daresPaymentPlan = useWatch({ control, name: 'dares_payment_plan' }) || 'Full Payment'
+  const watchedCostToEndUser = Number(useWatch({ control, name: 'cost_to_end_user_ngn' }) || 0)
+  const watchedDownpayment = Number(useWatch({ control, name: 'downpayment_amount_ngn' }) || 0)
+  const watchedInstallmentAmount = Number(useWatch({ control, name: 'installment_amount_ngn' }) || 0)
+  const watchedPaygoCount = Number(useWatch({ control, name: 'paygo_payment_count' }) || 12)
+  const watchedIntervalDays = Number(useWatch({ control, name: 'installment_interval_days' }) || 7)
   const firstProductId = watchedItems?.[0]?.product_id || ''
-  const unlockKind = 'full' as const
-  const unlockLabel = 'full unlock'
+  const selectedProduct = products.find((p) => p.id === firstProductId)
+  const outrightClaim =
+    normalizeDaresTypeOfPayment(daresTypeOfPayment, 'full') === 'Outright'
+  const paygoIntervalDays =
+    intervalDaysForPaymentPlan(daresPaymentPlan) ?? Math.max(1, Math.round(watchedIntervalDays) || 7)
+  const unlockKind = outrightClaim ? ('full' as const) : ('partial' as const)
+  const unlockLabel = outrightClaim ? 'full unlock' : `${paygoIntervalDays}-day unlock`
 
   const deploymentState = selectedState
   const deploymentLga = selectedLga
@@ -598,8 +705,6 @@ export function SaleForm({
     return NIGERIAN_STATES as unknown as string[]
   }, [selectedState])
 
-  const hasDuplicates = dupPhone.matches.length > 0 || dupNin.matches.length > 0
-
   const totals = useMemo(() => {
     const subtotal = (watchedItems || []).reduce((sum, line) => {
       const product = products.find((p) => p.id === line.product_id)
@@ -608,6 +713,68 @@ export function SaleForm({
     }, 0)
     return { subtotal, total: Math.round(subtotal) }
   }, [watchedItems, products])
+
+  const paygoPreview = outrightClaim
+    ? null
+    : previewPaygoPlan({
+        total: watchedCostToEndUser || totals.total,
+        downpayment: watchedDownpayment,
+        installmentAmount: watchedInstallmentAmount,
+        intervalDays: paygoIntervalDays,
+        startDate: todayInLagos(),
+      })
+
+  useEffect(() => {
+    if (isEdit || !totals.total) return
+    const retail = Number(getValues('retail_cost_ngn')) || 0
+    if (retail > 0) return
+    setValue('retail_cost_ngn', totals.total, { shouldDirty: false })
+    setValue('cost_to_end_user_ngn', totals.total, { shouldDirty: false })
+    if (outrightClaim) {
+      setValue('downpayment_amount_ngn', totals.total, { shouldDirty: false })
+      setValue('installment_amount_ngn', 0, { shouldDirty: false })
+    }
+  }, [getValues, isEdit, outrightClaim, setValue, totals.total])
+
+  useEffect(() => {
+    if (outrightClaim) {
+      setValue('dares_payment_plan', 'Full Payment', { shouldDirty: false })
+      const cost = Number(getValues('cost_to_end_user_ngn')) || totals.total
+      if (cost) setValue('downpayment_amount_ngn', cost, { shouldDirty: false })
+      setValue('installment_amount_ngn', 0, { shouldDirty: false })
+      return
+    }
+    const plan = getValues('dares_payment_plan')
+    if (!plan || plan === 'Full Payment') {
+      setValue('dares_payment_plan', 'Weekly', { shouldDirty: false })
+    }
+    const down = Number(getValues('downpayment_amount_ngn')) || 0
+    const cost = Number(getValues('cost_to_end_user_ngn')) || totals.total
+    if (cost && down >= cost) {
+      setValue('downpayment_amount_ngn', 0, { shouldDirty: false })
+    }
+  }, [getValues, outrightClaim, setValue, totals.total])
+
+  useEffect(() => {
+    if (outrightClaim) return
+    const remaining = Math.max(
+      0,
+      (watchedCostToEndUser || totals.total) - watchedDownpayment
+    )
+    const count = watchedPaygoCount > 0 ? watchedPaygoCount : 12
+    const amount = installmentAmountFromCount(remaining, count)
+    if (amount > 0 && amount !== (Number(getValues('installment_amount_ngn')) || 0)) {
+      setValue('installment_amount_ngn', amount, { shouldDirty: false })
+    }
+  }, [
+    getValues,
+    outrightClaim,
+    setValue,
+    totals.total,
+    watchedCostToEndUser,
+    watchedDownpayment,
+    watchedPaygoCount,
+  ])
 
   useEffect(() => {
     setIsOnline(isBrowserOnline())
@@ -709,8 +876,24 @@ export function SaleForm({
   const ninValue = useWatch({ control, name: 'new_customer.nin' }) || ''
   const customerNameValue = useWatch({ control, name: 'new_customer.name' }) || ''
   const customerCityValue = useWatch({ control, name: 'new_customer.city' }) || ''
+  const customerStreetValue = useWatch({ control, name: 'new_customer.address_street' }) || ''
   const isMinor = useWatch({ control, name: 'new_customer.is_minor' })
   const guardianPhoneValue = useWatch({ control, name: 'new_customer.guardian_phone' }) || ''
+
+  useEffect(() => {
+    setGpsMismatchAck(false)
+  }, [siteGps?.latitude, siteGps?.longitude, selectedState, selectedLga])
+
+  useEffect(() => {
+    setLocationMismatchAck(false)
+  }, [selectedState, customerCityValue, customerStreetValue])
+
+  useEffect(() => {
+    if (!submitIssues.length) return
+    document
+      .getElementById('sale-form-issues')
+      ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }, [submitIssues])
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -964,11 +1147,14 @@ export function SaleForm({
       discount_percent: 0,
       transport_cost: 0,
       notes: '',
-      dares_type_of_payment: '',
+      dares_type_of_payment: 'Outright',
       dares_payment_plan: 'Full Payment',
       retail_cost_ngn: 0,
       cost_to_end_user_ngn: 0,
       downpayment_amount_ngn: 0,
+      installment_amount_ngn: 0,
+      paygo_payment_count: 12,
+      payment_date: toDateInputValue(todayInLagos()),
       items: [
         {
           product_id: productLock.locked ? keepProductId : '',
@@ -984,6 +1170,9 @@ export function SaleForm({
     setSitePhotoFile(null)
     setSiteError(null)
     setFormError(null)
+    setSubmitIssues([])
+    setGpsMismatchAck(false)
+    setLocationMismatchAck(false)
     setActiveDraftId(undefined)
     setDraftSavedOpen(true)
     setLinePins({})
@@ -1049,7 +1238,7 @@ export function SaleForm({
       const result = await resolveUnlockPinAction({
         serial_number: serial,
         kind: unlockKind,
-        validity_days: undefined,
+        validity_days: outrightClaim ? undefined : paygoIntervalDays,
       })
       if (!result.success) {
         setActivateError((current) => ({ ...current, [index]: result.error }))
@@ -1075,84 +1264,98 @@ export function SaleForm({
     }
   }
 
+  const showIssues = (issues: SaleSubmitIssue[]) => {
+    setSubmitIssues(issues)
+    clearErrors()
+    for (const issue of issues) {
+      if (isRhfSaleField(issue.field)) {
+        setError(issue.field as FieldPath<SaleFormValues>, { message: issue.message })
+      }
+    }
+    const siteMsg = issues.find((issue) => issue.field === 'site_gps' || issue.field === 'site_photo')
+    setSiteError(siteMsg?.message || null)
+  }
+
+  const collectClientIssues = (formValues: SaleFormValues) => {
+    const alreadyOnSaleQty: Record<string, number> = {}
+    for (const item of initialItems || []) {
+      if (!item.product_id) continue
+      alreadyOnSaleQty[item.product_id] =
+        (alreadyOnSaleQty[item.product_id] || 0) + (Number(item.quantity) || 0)
+    }
+    return collectSaleSubmitIssues({
+      inStockCount: inStockProducts.length,
+      siteGpsLocked: Boolean(siteGps?.locked),
+      sitePhotoOk: Boolean(sitePhotoFile || (isEdit && sale?.site_photo_url)),
+      gpsOutOfArea: Boolean(siteGps?.out_of_area),
+      gpsOutOfAreaReason: siteGps?.out_of_area_reason || null,
+      gpsMismatchAcknowledged: gpsMismatchAck,
+      locationMismatchAcknowledged: locationMismatchAck,
+      hardPhoneDuplicateName: dupPhone.matches[0]?.name || null,
+      hardNinDuplicateName: dupNin.matches[0]?.name || null,
+      customer: formValues.new_customer,
+      payment: {
+        dares_type_of_payment: formValues.dares_type_of_payment,
+        dares_payment_plan: formValues.dares_payment_plan,
+        payment_date: formValues.payment_date,
+        retail_cost_ngn: Number(formValues.retail_cost_ngn) || 0,
+        cost_to_end_user_ngn: Number(formValues.cost_to_end_user_ngn) || 0,
+        downpayment_amount_ngn: Number(formValues.downpayment_amount_ngn) || 0,
+        installment_amount_ngn: Number(formValues.installment_amount_ngn) || 0,
+        installment_interval_days: Number(formValues.installment_interval_days) || 0,
+      },
+      items: formValues.items,
+      stockByProduct: products.map((product) => ({
+        id: product.id,
+        name: product.name,
+        stock: product.stock,
+        unit: product.unit,
+      })),
+      alreadyOnSaleQty,
+    })
+  }
+
+  const onInvalid = (errs: FieldErrors<SaleFormValues>) => {
+    const issues: SaleSubmitIssue[] = []
+    const walk = (obj: object, prefix = '') => {
+      for (const [key, value] of Object.entries(obj as Record<string, unknown>)) {
+        if (!value || typeof value !== 'object') continue
+        const path = prefix ? `${prefix}.${key}` : key
+        const record = value as { message?: unknown }
+        if (record.message) {
+          issues.push({
+            field: path,
+            label: SALE_FIELD_LABELS[path] || path,
+            message: String(record.message),
+          })
+        } else {
+          walk(value as object, path)
+        }
+      }
+    }
+    walk(errs)
+    const extra = collectClientIssues(getValues())
+    const merged = [...issues]
+    for (const issue of extra) {
+      if (!merged.some((item) => item.field === issue.field && item.message === issue.message)) {
+        merged.push(issue)
+      }
+    }
+    showIssues(merged.length ? merged : extra)
+  }
+
   const onSubmit = async (values: SaleFormValues) => {
     setFormError(null)
     setSiteError(null)
+    setSubmitIssues([])
 
-    if (inStockProducts.length === 0) {
-      setError('items', { message: 'Add products with stock before creating a sale' })
-      return
-    }
-
-    if (!siteGps?.locked) {
-      setSiteError('Take the unit photo to capture and lock GPS')
-      return
-    }
-    if (!sitePhotoFile && !(isEdit && sale?.site_photo_url)) {
-      setSiteError('Attach a unit photo before saving')
+    const clientIssues = collectClientIssues(values)
+    if (clientIssues.length) {
+      showIssues(clientIssues)
       return
     }
 
     const nc = values.new_customer
-      if (!nc.name.trim() || nc.name.trim().length < 2) {
-        setError('new_customer.name', { message: 'Enter the customer name' })
-        return
-      }
-      if (nc.is_minor) {
-        if (!nc.guardian_name.trim()) {
-          setError('new_customer.guardian_name', { message: 'Enter parent/guardian name' })
-          return
-        }
-        if (!isCompletePhone(nc.guardian_phone)) {
-          setError('new_customer.guardian_phone', {
-            message: 'Enter a complete guardian phone number',
-          })
-          return
-        }
-        if (!nc.guardian_relationship.trim()) {
-          setError('new_customer.guardian_relationship', { message: 'Select relationship' })
-          return
-        }
-        if (nc.phone.trim() && !isCompletePhone(nc.phone)) {
-          setError('new_customer.phone', {
-            message: 'Clear beneficiary phone or enter a complete number',
-          })
-          return
-        }
-      } else if (!isCompletePhone(nc.phone)) {
-        setError('new_customer.phone', {
-          message: 'Enter a complete Nigerian phone number (11 digits starting with 0)',
-        })
-        return
-      }
-      if (digitsOnly(nc.nin).length !== NIN_DIGITS) {
-        setError('new_customer.nin', { message: `NIN must be exactly ${NIN_DIGITS} digits` })
-        return
-      }
-      if (!nc.gender.trim()) {
-        setError('new_customer.gender', { message: 'Select gender' })
-        return
-      }
-      if (!nc.customer_category.trim()) {
-        setError('new_customer.customer_category', { message: 'Select customer category' })
-        return
-      }
-      if (!nc.customer_type.trim()) {
-        setError('new_customer.customer_type', { message: 'Select customer type' })
-        return
-      }
-      if (!nc.city.trim()) {
-        setError('new_customer.city', { message: 'Enter a city' })
-        return
-      }
-      if (!nc.state.trim()) {
-        setError('new_customer.state', { message: 'Select a state' })
-        return
-      }
-      if (!nc.lga.trim()) {
-        setError('new_customer.lga', { message: 'Select a local government' })
-        return
-      }
 
       // Final duplicate sweep before submit (hard + soft + serial)
       const serials = values.items
@@ -1179,6 +1382,13 @@ export function SaleForm({
         if (isLikelyNetworkError(dupResult.error) || dupResult.error === 'offline') {
           // Fall through to full-sale draft after remaining local validation.
         } else {
+        showIssues([
+          {
+            field: 'form',
+            label: 'Save',
+            message: dupResult.error,
+          },
+        ])
         setFormError(dupResult.error)
         return
         }
@@ -1189,78 +1399,44 @@ export function SaleForm({
       if (hardIdFields.length > 0 || dupResult.data.by_field.some((d) =>
         (['phone', 'nin', 'serial'] as const).includes(d.field as 'phone' | 'nin' | 'serial')
       )) {
+        const dupIssues: SaleSubmitIssue[] = []
         for (const d of dupResult.data.by_field) {
           if (d.field === 'phone' || d.field === 'nin') {
             const match = d.matches[0]
-            setError(`new_customer.${d.field}`, {
-              message: `Duplicate ${d.field.toUpperCase()} — already used by ${match?.name}`,
-            })
             if (d.field === 'phone') setDupPhone({ checking: false, matches: d.matches })
             if (d.field === 'nin') setDupNin({ checking: false, matches: d.matches })
+            dupIssues.push({
+              field: `new_customer.${d.field}`,
+              label: SALE_FIELD_LABELS[`new_customer.${d.field}`] || d.field,
+              message: `Duplicate ${d.field.toUpperCase()} — already used by ${match?.name}`,
+            })
           }
         }
         const serialHit = dupResult.data.hard.find((m) => m.matched_fields?.includes('serial'))
-        setFormError(
-          serialHit
-            ? `Device serial already registered to ${serialHit.name}. Fix before saving.`
-            : 'Fix duplicate phone, NIN, or serial before saving this sale.'
-        )
+        const message = serialHit
+          ? `Device serial already registered to ${serialHit.name}. Fix before saving.`
+          : 'Fix duplicate phone, NIN, or serial before saving this sale.'
+        dupIssues.push({ field: serialHit ? 'items' : 'form', label: serialHit ? 'Products' : 'Save', message })
+        setFormError(message)
+        showIssues(dupIssues)
         return
       }
       if (dupResult.data.soft.length > 0) {
         setSoftMatches(dupResult.data.soft)
         if (!softAcknowledged) {
-          setFormError(
-            'Possible duplicate beneficiary — review the soft-match alert and confirm to continue.'
-          )
+          const message =
+            'Possible duplicate beneficiary — review the match alert and tick confirm to continue.'
+          setFormError(message)
+          showIssues([
+            {
+              field: 'soft_duplicate',
+              label: 'Possible duplicate',
+              message,
+            },
+          ])
           return
         }
       }
-      }
-    }
-
-    if (!values.items.some((item) => item.product_id && item.quantity > 0)) {
-      setError('items', { message: 'Add at least one product line' })
-      return
-    }
-
-    const qtyByProduct = new Map<string, number>()
-    values.items
-      .filter((item) => item.product_id)
-      .forEach((item) => {
-        const qty = Number(item.quantity) || 1
-        qtyByProduct.set(item.product_id, (qtyByProduct.get(item.product_id) || 0) + qty)
-      })
-
-    for (const [productId, qty] of qtyByProduct) {
-      const product = products.find((p) => p.id === productId)
-      const alreadyOnSale = (initialItems || [])
-        .filter((item) => item.product_id === productId)
-        .reduce((sum, item) => sum + (Number(item.quantity) || 0), 0)
-      if (product && product.stock + alreadyOnSale < qty) {
-        setError('items', {
-          message: `Not enough stock for ${product.name}. Available: ${product.stock + alreadyOnSale} ${product.unit}`,
-        })
-        return
-      }
-    }
-
-    for (const item of values.items.filter((i) => i.product_id)) {
-      const serial = (item.serial_number || '').trim()
-      if (!serial) {
-        setError('items', { message: 'Enter a product serial number for each line' })
-        return
-      }
-      const qty = Number(item.quantity) || 1
-      const serials = serial
-        .split(/[,\n]/)
-        .map((s) => s.trim())
-        .filter(Boolean)
-      if (qty > 1 && serials.length !== qty) {
-        setError('items', {
-          message: `For qty ${qty}, enter ${qty} serial numbers separated by commas`,
-        })
-        return
       }
     }
 
@@ -1271,7 +1447,7 @@ export function SaleForm({
     if (localProblem) {
       setSerialSoldError(localProblem)
       setFormError(localProblem)
-      setError('items', { message: localProblem })
+      showIssues([{ field: 'items', label: 'Products', message: localProblem }])
       return
     }
     const localPool = isEdit
@@ -1282,7 +1458,7 @@ export function SaleForm({
     if (localPool.error) {
       setSerialSoldError(localPool.error)
       setFormError(localPool.error)
-      setError('items', { message: localPool.error })
+      showIssues([{ field: 'items', label: 'Products', message: localPool.error }])
       return
     }
     if (isBrowserOnline()) {
@@ -1293,13 +1469,14 @@ export function SaleForm({
       if (!sold.success) {
         if (!(isLikelyNetworkError(sold.error) || sold.error === 'offline')) {
           setFormError(sold.error)
+          showIssues([{ field: 'form', label: 'Save', message: sold.error }])
           return
         }
       } else if (sold.data.hits[0]) {
         const message = soldSerialMessage(sold.data.hits[0])
         setSerialSoldError(message)
         setFormError(message)
-        setError('items', { message })
+        showIssues([{ field: 'items', label: 'Products', message }])
         return
       } else {
         setSerialSoldError(null)
@@ -1308,7 +1485,9 @@ export function SaleForm({
 
     if (isEdit && sale) {
       if (!isBrowserOnline()) {
-        setFormError('Connect to the internet to save sale edits')
+        const message = 'Connect to the internet to save sale edits'
+        setFormError(message)
+        showIssues([{ field: 'form', label: 'Save', message }])
         return
       }
 
@@ -1316,66 +1495,33 @@ export function SaleForm({
       try {
         if (sitePhotoFile) sitePhotoUrl = await uploadSitePhotoFile(sitePhotoFile)
       } catch (error) {
-        setSiteError(error instanceof Error ? error.message : 'Could not upload unit photo')
+        const message = error instanceof Error ? error.message : 'Could not upload unit photo'
+        setSiteError(message)
+        showIssues([{ field: 'site_photo', label: 'Unit photo', message }])
         return
       }
 
-      const claim = daresClaimFromSale('full', values.payment_method, totals.total)
+      const claim = salePaymentFields(values, totals.total)
       const result = await updateSaleAction(sale.id, {
         customer_id: sale.customer_id,
         new_customer: {
-          name: values.new_customer.name.trim(),
-          email: '',
-          phone: values.new_customer.phone.trim(),
-          alternate_phone: values.new_customer.alternate_phone.trim(),
-          nin: digitsOnly(values.new_customer.nin),
-          bvn: '',
-          address: '',
-          address_house_number: '',
-          address_building_features: '',
-          address_street: '',
-          address_landmark: '',
-          city: values.new_customer.city.trim(),
-          state: values.new_customer.state.trim(),
-          lga: values.new_customer.lga.trim(),
-          business_type:
-            values.new_customer.customer_type || values.new_customer.business_type,
-          gender: values.new_customer.gender.trim(),
-          customer_category: values.new_customer.customer_category.trim(),
-          customer_type: values.new_customer.customer_type.trim(),
+          ...saleCustomerPayload(values.new_customer),
           credit_limit: customer?.credit_limit ?? 0,
-          is_minor: Boolean(values.new_customer.is_minor),
-          guardian_name: values.new_customer.is_minor
-            ? (values.new_customer.guardian_name || '').trim()
-            : '',
-          guardian_phone: values.new_customer.is_minor
-            ? (values.new_customer.guardian_phone || '').trim()
-            : '',
-          guardian_relationship: values.new_customer.is_minor
-            ? (values.new_customer.guardian_relationship || '').trim()
-            : '',
-          next_of_kin_name: values.new_customer.is_minor
-            ? (values.new_customer.next_of_kin_name || '').trim()
-            : '',
-          next_of_kin_phone: values.new_customer.is_minor
-            ? (values.new_customer.next_of_kin_phone || '').trim()
-            : '',
-          next_of_kin_relationship: values.new_customer.is_minor
-            ? (values.new_customer.next_of_kin_relationship || '').trim()
-            : '',
         },
-        payment_type: 'full',
+        payment_type: claim.payment_type,
         payment_method: values.payment_method,
-        installment_interval_days: undefined,
-        plan_end_date: undefined,
+        installment_interval_days: claim.installment_interval_days,
+        plan_end_date: claim.plan_end_date,
         discount_percent: 0,
         transport_cost: 0,
         notes: values.notes || sale.notes || '',
+        date: values.payment_date,
         dares_type_of_payment: claim.dares_type_of_payment,
         dares_payment_plan: claim.dares_payment_plan,
         retail_cost_ngn: claim.retail_cost_ngn,
         cost_to_end_user_ngn: claim.cost_to_end_user_ngn,
         downpayment_amount_ngn: claim.downpayment_amount_ngn,
+        installment_amount_ngn: claim.installment_amount_ngn,
         items: values.items
           .filter((item) => item.product_id)
           .map((item) => ({
@@ -1402,6 +1548,7 @@ export function SaleForm({
 
       if (!result.success) {
         setFormError(result.error)
+        showIssues([{ field: 'form', label: 'Save', message: result.error }])
         return
       }
 
@@ -1417,7 +1564,9 @@ export function SaleForm({
         await saveSaleAsDraft(values)
         resetFormAfterQueue(values)
       } catch {
-        setFormError('Could not save this sale on this device. Check browser storage and try again.')
+        const message = 'Could not save this sale on this device. Check browser storage and try again.'
+        setFormError(message)
+        showIssues([{ field: 'form', label: 'Save', message }])
       }
       return
     }
@@ -1426,7 +1575,9 @@ export function SaleForm({
     let remoteDocuments
     try {
       if (!sitePhotoFile) {
-        setSiteError('Attach a unit photo before saving')
+        const message = 'Attach a unit photo before saving'
+        setSiteError(message)
+        showIssues([{ field: 'site_photo', label: 'Unit photo', message }])
         return
       }
       sitePhotoUrl = await uploadSitePhotoFile(sitePhotoFile)
@@ -1437,70 +1588,34 @@ export function SaleForm({
         resetFormAfterQueue(values)
         return
       }
-      setSiteError(error instanceof Error ? error.message : 'Could not upload unit photo')
+      const message = error instanceof Error ? error.message : 'Could not upload unit photo'
+      setSiteError(message)
+      showIssues([{ field: 'site_photo', label: 'Unit photo', message }])
       return
     }
 
-    const claim = daresClaimFromSale('full', values.payment_method, totals.total)
+    const claim = salePaymentFields(values, totals.total)
     const firstSerial = values.items.find((item) => item.product_id)?.serial_number.trim() || ''
     const preparedUnlockPin =
       Object.values(linePins).find((row) => sameSerialKey(row.serial, firstSerial))?.pin ||
       (await pinsForSaleSerials([firstSerial]))[0]?.pin
 
     const result = await createSaleAction({
-      new_customer: {
-              name: values.new_customer.name.trim(),
-              email: '',
-              phone: values.new_customer.phone.trim(),
-              alternate_phone: '',
-              nin: digitsOnly(values.new_customer.nin),
-              bvn: '',
-              address: '',
-              address_house_number: '',
-              address_building_features: '',
-              address_street: '',
-              address_landmark: '',
-              city: values.new_customer.city.trim(),
-              state: values.new_customer.state.trim(),
-              lga: values.new_customer.lga.trim(),
-              business_type:
-                values.new_customer.customer_type || values.new_customer.business_type,
-              gender: values.new_customer.gender.trim(),
-              customer_category: values.new_customer.customer_category.trim(),
-              customer_type: values.new_customer.customer_type.trim(),
-              credit_limit: 0,
-              is_minor: Boolean(values.new_customer.is_minor),
-              guardian_name: values.new_customer.is_minor
-                ? (values.new_customer.guardian_name || '').trim()
-                : '',
-              guardian_phone: values.new_customer.is_minor
-                ? (values.new_customer.guardian_phone || '').trim()
-                : '',
-              guardian_relationship: values.new_customer.is_minor
-                ? (values.new_customer.guardian_relationship || '').trim()
-                : '',
-              next_of_kin_name: values.new_customer.is_minor
-                ? (values.new_customer.next_of_kin_name || '').trim()
-                : '',
-              next_of_kin_phone: values.new_customer.is_minor
-                ? (values.new_customer.next_of_kin_phone || '').trim()
-                : '',
-              next_of_kin_relationship: values.new_customer.is_minor
-                ? (values.new_customer.next_of_kin_relationship || '').trim()
-                : '',
-            },
-      payment_type: 'full',
+      new_customer: saleCustomerPayload(values.new_customer),
+      payment_type: claim.payment_type,
       payment_method: values.payment_method,
-      installment_interval_days: undefined,
-      plan_end_date: undefined,
+      installment_interval_days: claim.installment_interval_days,
+      plan_end_date: claim.plan_end_date,
       discount_percent: 0,
       transport_cost: 0,
       notes: '',
+      date: values.payment_date,
       dares_type_of_payment: claim.dares_type_of_payment,
       dares_payment_plan: claim.dares_payment_plan,
       retail_cost_ngn: claim.retail_cost_ngn,
       cost_to_end_user_ngn: claim.cost_to_end_user_ngn,
       downpayment_amount_ngn: claim.downpayment_amount_ngn,
+      installment_amount_ngn: claim.installment_amount_ngn,
       items: values.items
         .filter((item) => item.product_id)
         .map((item) => ({
@@ -1534,6 +1649,7 @@ export function SaleForm({
         return
       }
       setFormError(result.error)
+      showIssues([{ field: 'form', label: 'Save', message: result.error }])
       return
     }
 
@@ -1601,11 +1717,14 @@ export function SaleForm({
       discount_percent: 0,
       transport_cost: 0,
       notes: '',
-      dares_type_of_payment: '',
+      dares_type_of_payment: 'Outright',
       dares_payment_plan: 'Full Payment',
       retail_cost_ngn: 0,
       cost_to_end_user_ngn: 0,
       downpayment_amount_ngn: 0,
+      installment_amount_ngn: 0,
+      paygo_payment_count: 12,
+      payment_date: toDateInputValue(todayInLagos()),
       items: [
         {
           product_id: productLock.locked ? keepProductId : '',
@@ -1620,6 +1739,9 @@ export function SaleForm({
     setSiteGps(null)
     setSitePhotoFile(null)
     setSiteError(null)
+    setSubmitIssues([])
+    setGpsMismatchAck(false)
+    setLocationMismatchAck(false)
     setLinePins({})
     setActivateError({})
 
@@ -1644,13 +1766,39 @@ export function SaleForm({
 
   return (
     <>
-    <form onSubmit={handleSubmit(onSubmit)} className="space-y-6">
-      <Panel title="Customer & payment" description="Who is buying and how they will pay">
+    <form onSubmit={handleSubmit(onSubmit, onInvalid)} noValidate className="space-y-6">
+      <SaleFormIssues
+        issues={submitIssues}
+        gpsMismatchAcknowledged={gpsMismatchAck}
+        onGpsMismatchAck={(next) => {
+          setGpsMismatchAck(next)
+          if (next) {
+            setSubmitIssues((prev) => prev.filter((issue) => issue.field !== 'gps_mismatch'))
+          }
+        }}
+        locationMismatchAcknowledged={locationMismatchAck}
+        onLocationMismatchAck={(next) => {
+          setLocationMismatchAck(next)
+          if (next) {
+            setSubmitIssues((prev) => prev.filter((issue) => issue.field !== 'location_mismatch'))
+          }
+        }}
+      />
+      <Panel title="Customer & payment" description="DARES supply-side subsidy claim fields">
         <div className="space-y-5">
           <div className="space-y-4 rounded-xl border border-border/70 bg-secondary/15 p-4">
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                {isEdit && sale?.customer_id ? (
+                  <div className="md:col-span-2">
+                    <Label>Customer ID</Label>
+                    <Input value={sale.customer_id} readOnly className="bg-secondary/40" />
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Unique CRM ID — a customer can appear on more than one claim if they buy another unit
+                    </p>
+                  </div>
+                ) : null}
                 <div className="md:col-span-2">
-                  <Label htmlFor="new_customer.name">Full name</Label>
+                  <Label htmlFor="new_customer.name">Customer name</Label>
                   <Input
                     id="new_customer.name"
                     placeholder="Customer full name"
@@ -1662,7 +1810,7 @@ export function SaleForm({
                 </div>
 
                 <div>
-                  <Label htmlFor="new_customer.gender">Gender</Label>
+                  <Label htmlFor="new_customer.gender">Gender of primary account holder</Label>
                   <Select id="new_customer.gender" {...register('new_customer.gender')}>
                     <option value="">Select…</option>
                     {DARES_GENDERS.map((g) => (
@@ -1735,13 +1883,18 @@ export function SaleForm({
                 </div>
 
                 {softMatches.length > 0 && (
-                  <div className="md:col-span-2">
+                  <div id="sale-soft-duplicates" className="md:col-span-2">
                     <SoftDuplicateAlert
                       matches={softMatches}
                       acknowledged={softAcknowledged}
                       onAcknowledgeChange={(next) => {
                         setSoftAcknowledged(next)
-                        if (next) setFormError(null)
+                        if (next) {
+                          setFormError(null)
+                          setSubmitIssues((prev) =>
+                            prev.filter((issue) => issue.field !== 'soft_duplicate')
+                          )
+                        }
                       }}
                     />
                   </div>
@@ -1784,7 +1937,7 @@ export function SaleForm({
 
                 <UniqueField
                   field="phone"
-                  label={isMinor ? 'Beneficiary phone (optional)' : 'Phone'}
+                  label={isMinor ? 'Phone number (optional)' : 'Phone number'}
                   placeholder="07012345678"
                   dup={dupPhone}
                   value={phoneValue}
@@ -1810,11 +1963,101 @@ export function SaleForm({
                 />
 
                 <div>
+                  <Label htmlFor="new_customer.alternate_phone">Alternate phone number</Label>
+                  <Input
+                    id="new_customer.alternate_phone"
+                    type="tel"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    maxLength={13}
+                    placeholder="07012345678"
+                    {...register('new_customer.alternate_phone', {
+                      onChange: (e) => {
+                        const digits = e.target.value.replace(/\D/g, '')
+                        const limit = digits.startsWith('234') ? 13 : 11
+                        e.target.value = digits.slice(0, limit)
+                        setValue('new_customer.alternate_phone', e.target.value, {
+                          shouldDirty: true,
+                        })
+                      },
+                    })}
+                  />
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Optional — increases IVA verification chances
+                  </p>
+                  {errors.new_customer?.alternate_phone && (
+                    <p className="mt-1 text-xs text-destructive">
+                      {errors.new_customer.alternate_phone.message}
+                    </p>
+                  )}
+                </div>
+
+                <div>
                   <Label htmlFor="new_customer.city">City</Label>
                   <Input id="new_customer.city" placeholder="City" {...register('new_customer.city')} />
                   {errors.new_customer?.city && (
                     <p className="mt-1 text-xs text-destructive">{errors.new_customer.city.message}</p>
                   )}
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-border/60 bg-background/60 p-3">
+                <div className="mb-3">
+                  <p className="text-sm font-medium">Location (Address)</p>
+                  <p className="text-xs text-muted-foreground">
+                    House number where applicable. Building features, street, and nearest landmark are required. Do not put state or LGA here.
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                  <div>
+                    <Label htmlFor="new_customer.address_house_number">House number</Label>
+                    <Input
+                      id="new_customer.address_house_number"
+                      placeholder="Where applicable"
+                      {...register('new_customer.address_house_number')}
+                    />
+                  </div>
+                  <div>
+                    <Label htmlFor="new_customer.address_building_features">
+                      Distinct building features
+                    </Label>
+                    <Input
+                      id="new_customer.address_building_features"
+                      placeholder="e.g. painted bungalow, zinc roof"
+                      {...register('new_customer.address_building_features')}
+                    />
+                    {errors.new_customer?.address_building_features && (
+                      <p className="mt-1 text-xs text-destructive">
+                        {errors.new_customer.address_building_features.message}
+                      </p>
+                    )}
+                  </div>
+                  <div>
+                    <Label htmlFor="new_customer.address_street">Street name or identifying features</Label>
+                    <Input
+                      id="new_customer.address_street"
+                      placeholder="Street or identifying features"
+                      {...register('new_customer.address_street')}
+                    />
+                    {errors.new_customer?.address_street && (
+                      <p className="mt-1 text-xs text-destructive">
+                        {errors.new_customer.address_street.message}
+                      </p>
+                    )}
+                  </div>
+                  <div>
+                    <Label htmlFor="new_customer.address_landmark">Nearest landmark</Label>
+                    <Input
+                      id="new_customer.address_landmark"
+                      placeholder="Nearest landmark"
+                      {...register('new_customer.address_landmark')}
+                    />
+                    {errors.new_customer?.address_landmark && (
+                      <p className="mt-1 text-xs text-destructive">
+                        {errors.new_customer.address_landmark.message}
+                      </p>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -1859,7 +2102,7 @@ export function SaleForm({
 
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                   <div>
-                    <Label>State</Label>
+                    <Label>Location (State)</Label>
                     <SearchableSelect
                       id="new_customer.state"
                       options={stateOptions}
@@ -1879,7 +2122,7 @@ export function SaleForm({
                     <input type="hidden" {...register('new_customer.state')} />
                   </div>
                   <div>
-                    <Label>Local government</Label>
+                    <Label>Location (LGA)</Label>
                     <SearchableSelect
                       id="new_customer.lga"
                       options={lgaOptions}
@@ -2027,21 +2270,233 @@ export function SaleForm({
               </div>
             </div>
 
-          <div>
-            <Label htmlFor="payment_method">Payment method</Label>
-            <Select id="payment_method" className="mt-1.5" {...register('payment_method')}>
-              <option value="cash">Cash</option>
-              <option value="bank_transfer">Bank transfer</option>
-              <option value="card">Card</option>
-              <option value="cheque">Cheque</option>
-            </Select>
-            <p className="mt-1 text-xs text-muted-foreground">
-              How this full payment was received
-            </p>
+          <div className="rounded-lg border border-border/60 bg-background/60 p-3">
+            <div className="mb-3">
+              <p className="text-sm font-medium">Payment & pricing</p>
+              <p className="text-xs text-muted-foreground">
+                Type of payment, payment plan, and costs for the DARES claim
+              </p>
+            </div>
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <div>
+                <Label htmlFor="payment_date">Payment date</Label>
+                <Input id="payment_date" type="date" {...register('payment_date')} />
+                <p className="mt-1 text-xs text-muted-foreground">Date of purchase by the end user</p>
+                {errors.payment_date && (
+                  <p className="mt-1 text-xs text-destructive">{errors.payment_date.message}</p>
+                )}
+              </div>
+              <div>
+                <Label htmlFor="dares_type_of_payment">Type of payment</Label>
+                <Select id="dares_type_of_payment" {...register('dares_type_of_payment')}>
+                  {DARES_TYPES_OF_PAYMENT.map((option) => (
+                    <option key={option} value={option}>
+                      {option}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div>
+                <Label htmlFor="dares_payment_plan">Payment plan</Label>
+                <Select
+                  id="dares_payment_plan"
+                  disabled={outrightClaim}
+                  {...register('dares_payment_plan')}
+                >
+                  {(outrightClaim
+                    ? DARES_PAYMENT_PLANS
+                    : DARES_PAYMENT_PLANS.filter((option) => option !== 'Full Payment')
+                  ).map((option) => (
+                    <option key={option} value={option}>
+                      {option}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              {!outrightClaim && daresPaymentPlan === 'Custom Installment' ? (
+                <div>
+                  <Label htmlFor="custom_interval_preset">Collection interval</Label>
+                  <Select
+                    id="custom_interval_preset"
+                    value={
+                      CUSTOM_PAYGO_INTERVALS.some((option) => option.days === watchedIntervalDays)
+                        ? String(watchedIntervalDays)
+                        : 'other'
+                    }
+                    onChange={(event) => {
+                      if (event.target.value === 'other') {
+                        setValue('installment_interval_days', watchedIntervalDays || 7, {
+                          shouldDirty: true,
+                        })
+                        return
+                      }
+                      setValue('installment_interval_days', Number(event.target.value), {
+                        shouldDirty: true,
+                      })
+                    }}
+                  >
+                    {CUSTOM_PAYGO_INTERVALS.map((option) => (
+                      <option key={option.days} value={option.days}>
+                        {option.label}
+                      </option>
+                    ))}
+                    <option value="other">Other (enter days)</option>
+                  </Select>
+                  {!CUSTOM_PAYGO_INTERVALS.some((option) => option.days === watchedIntervalDays) ? (
+                    <>
+                      <Input
+                        id="installment_interval_days"
+                        className="mt-2"
+                        type="text"
+                        inputMode="numeric"
+                        {...register('installment_interval_days', {
+                          setValueAs: (v) =>
+                            Math.max(1, Math.round(Number(digitsOnly(String(v ?? ''))) || 7)),
+                        })}
+                      />
+                      <p className="mt-1 text-xs text-muted-foreground">Days between collections</p>
+                    </>
+                  ) : (
+                    <input type="hidden" {...register('installment_interval_days')} />
+                  )}
+                  {errors.installment_interval_days && (
+                    <p className="mt-1 text-xs text-destructive">
+                      {errors.installment_interval_days.message}
+                    </p>
+                  )}
+                </div>
+              ) : null}
+              <div>
+                <Label htmlFor="payment_method">How payment was received</Label>
+                <Select id="payment_method" {...register('payment_method')}>
+                  <option value="cash">Cash</option>
+                  <option value="bank_transfer">Bank transfer</option>
+                  <option value="card">Card</option>
+                  <option value="cheque">Cheque</option>
+                </Select>
+              </div>
+              <div>
+                <Label htmlFor="retail_cost_ngn">Retail cost of system (NGN)</Label>
+                <Input
+                  id="retail_cost_ngn"
+                  type="text"
+                  inputMode="numeric"
+                  {...register('retail_cost_ngn', {
+                    setValueAs: (v) => Math.max(0, Math.round(Number(digitsOnly(String(v ?? ''))) || 0)),
+                  })}
+                />
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Final cost including installation and logistics
+                </p>
+                {errors.retail_cost_ngn && (
+                  <p className="mt-1 text-xs text-destructive">{errors.retail_cost_ngn.message}</p>
+                )}
+              </div>
+              <div>
+                <Label htmlFor="cost_to_end_user_ngn">Cost to end user (NGN)</Label>
+                <Input
+                  id="cost_to_end_user_ngn"
+                  type="text"
+                  inputMode="numeric"
+                  {...register('cost_to_end_user_ngn', {
+                    setValueAs: (v) => Math.max(0, Math.round(Number(digitsOnly(String(v ?? ''))) || 0)),
+                  })}
+                />
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Price agreed with the end user
+                </p>
+                {errors.cost_to_end_user_ngn && (
+                  <p className="mt-1 text-xs text-destructive">{errors.cost_to_end_user_ngn.message}</p>
+                )}
+              </div>
+              <div>
+                <Label htmlFor="downpayment_amount_ngn">Downpayment amount (NGN)</Label>
+                <Input
+                  id="downpayment_amount_ngn"
+                  type="text"
+                  inputMode="numeric"
+                  disabled={outrightClaim}
+                  {...register('downpayment_amount_ngn', {
+                    setValueAs: (v) => Math.max(0, Math.round(Number(digitsOnly(String(v ?? ''))) || 0)),
+                  })}
+                />
+                {errors.downpayment_amount_ngn && (
+                  <p className="mt-1 text-xs text-destructive">
+                    {errors.downpayment_amount_ngn.message}
+                  </p>
+                )}
+              </div>
+              {!outrightClaim ? (
+                <div>
+                  <Label htmlFor="paygo_payment_count">Number of payments</Label>
+                  <Select
+                    id="paygo_payment_count"
+                    {...register('paygo_payment_count', {
+                      setValueAs: (v) => Math.max(1, Math.round(Number(v) || 12)),
+                    })}
+                  >
+                    {PAYGO_PAYMENT_COUNTS.map((count) => (
+                      <option key={count} value={count}>
+                        {count} payments
+                      </option>
+                    ))}
+                  </Select>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Sets the installment from the remaining balance after downpayment
+                  </p>
+                </div>
+              ) : null}
+              <div>
+                <Label htmlFor="installment_amount_ngn">Installment amount (NGN)</Label>
+                <Input
+                  id="installment_amount_ngn"
+                  type="text"
+                  inputMode="numeric"
+                  disabled={outrightClaim}
+                  {...register('installment_amount_ngn', {
+                    setValueAs: (v) => Math.max(0, Math.round(Number(digitsOnly(String(v ?? ''))) || 0)),
+                  })}
+                />
+                {outrightClaim ? (
+                  <p className="mt-1 text-xs text-muted-foreground">0 for outright / full payment</p>
+                ) : (
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Amount collected every {paygoIntervalDays} day
+                    {paygoIntervalDays === 1 ? '' : 's'} until the balance is cleared. Remaining ₦
+                    {Math.max(
+                      0,
+                      (watchedCostToEndUser || totals.total) - watchedDownpayment
+                    ).toLocaleString('en-NG')}
+                  </p>
+                )}
+                {errors.installment_amount_ngn && (
+                  <p className="mt-1 text-xs text-destructive">
+                    {errors.installment_amount_ngn.message}
+                  </p>
+                )}
+              </div>
+              {paygoPreview ? (
+                <div className="md:col-span-2 rounded-lg border border-primary/20 bg-primary/5 px-3 py-2 text-sm">
+                  PAYGO: ₦{paygoPreview.remaining.toLocaleString('en-NG')} remaining after downpayment ·{' '}
+                  {paygoPreview.count} payment{paygoPreview.count === 1 ? '' : 's'} of ₦
+                  {paygoPreview.amount.toLocaleString('en-NG')}
+                  {paygoPreview.last_amount !== paygoPreview.amount
+                    ? ` (last ₦${paygoPreview.last_amount.toLocaleString('en-NG')})`
+                    : ''}{' '}
+                  · first due {formatDate(paygoPreview.first_due)} · last due {formatDate(paygoPreview.last_due)}
+                  {paygoIntervalDays < 7 ? (
+                    <span className="mt-1 block text-xs text-muted-foreground">
+                      BeeBeeJump PINs start at 7 days, so Daily plans unlock with a 7-day code.
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
           </div>
         </div>
       </Panel>
 
+      <div id="sale-products">
       <Panel
         title="Products"
         description="Lock the product for queue entry — serial still changes per sale"
@@ -2127,6 +2582,7 @@ export function SaleForm({
               <div>
                 <SerialBarcodeField
                   id={`items.${index}.serial_number`}
+                  label="External ID (Serial No)"
                   value={watchedItems?.[index]?.serial_number || ''}
                   onChange={(next) => {
                     setValue(`items.${index}.serial_number`, next, {
@@ -2163,6 +2619,32 @@ export function SaleForm({
                 <div className="hidden md:block" />
               )}
               </div>
+              {selectedProduct && index === 0 ? (
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  <div>
+                    <Label>Model</Label>
+                    <Input
+                      value={selectedProduct.model_number || selectedProduct.sku || selectedProduct.name}
+                      readOnly
+                      className="bg-secondary/40"
+                    />
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Approved deployment model from Products
+                    </p>
+                  </div>
+                  <div>
+                    <Label>PV capacity (W)</Label>
+                    <Input
+                      value={String(selectedProduct.pv_capacity_wp || '')}
+                      readOnly
+                      className="bg-secondary/40"
+                    />
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      DARES SAS allows 3–200 Wp
+                    </p>
+                  </div>
+                </div>
+              ) : null}
               {(watchedItems?.[index]?.serial_number || '').trim() ? (
                 <div className="space-y-2">
                   {!isEdit ? (
@@ -2239,7 +2721,9 @@ export function SaleForm({
           )}
         </div>
       </Panel>
+      </div>
 
+      <div id="site_gps">
       <SiteVerificationPanel
         gps={siteGps}
         photoFile={sitePhotoFile}
@@ -2250,22 +2734,29 @@ export function SaleForm({
         onPhotoChange={setSitePhotoFile}
         error={siteError}
       />
+      </div>
 
-      {formError || serialSoldError ? (
-        <p className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
-          {formError || serialSoldError}
-        </p>
-      ) : null}
+      <SaleFormIssues
+        id="sale-form-issues-footer"
+        issues={submitIssues}
+        gpsMismatchAcknowledged={gpsMismatchAck}
+        onGpsMismatchAck={(next) => {
+          setGpsMismatchAck(next)
+          if (next) {
+            setSubmitIssues((prev) => prev.filter((issue) => issue.field !== 'gps_mismatch'))
+          }
+        }}
+        locationMismatchAcknowledged={locationMismatchAck}
+        onLocationMismatchAck={(next) => {
+          setLocationMismatchAck(next)
+          if (next) {
+            setSubmitIssues((prev) => prev.filter((issue) => issue.field !== 'location_mismatch'))
+          }
+        }}
+      />
 
       <div className="flex flex-wrap gap-3">
-        <Button
-          type="submit"
-          disabled={
-            isSubmitting ||
-            Boolean(serialSoldError) ||
-            (!isEdit && isOnline && hasDuplicates)
-          }
-        >
+        <Button type="submit" disabled={isSubmitting}>
           {isEdit
             ? isSubmitting
               ? 'Saving…'

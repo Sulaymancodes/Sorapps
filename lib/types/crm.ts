@@ -343,11 +343,13 @@ export type SaleInput = {
   discount_percent: number
   transport_cost: number
   notes: string
+  date?: string
   dares_type_of_payment?: string
   dares_payment_plan?: string
   retail_cost_ngn?: number
   cost_to_end_user_ngn?: number
   downpayment_amount_ngn?: number
+  installment_amount_ngn?: number
   items: SaleLineInput[]
   site_gps: SaleSiteGpsInput
   site_photo_url: string

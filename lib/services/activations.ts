@@ -156,9 +156,13 @@ export async function sendActivationSms(
     typeof expectedAmount === 'number' &&
     expectedAmount > 0
   ) {
+    const saleForValidity = saleId
+      ? (await db.select().from(sales).where(eq(sales.id, saleId)).limit(1))[0]
+      : null
     const calc = calculateValidityDays({
       amount_paid: amountPaid,
       expected_amount: expectedAmount,
+      base_validity_days: saleForValidity?.installmentIntervalDays || undefined,
     })
     validityDays =
       typeof input.validity_days === 'number' && input.validity_days > 0

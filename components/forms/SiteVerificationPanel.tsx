@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Camera, RefreshCw, TriangleAlert, Upload, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Panel } from '@/components/common/Panel'
-import { evaluateDeploymentArea } from '@/lib/utils/gps'
+import { evaluateDeploymentArea, formatGpsCoord } from '@/lib/utils/gps'
 import { savePhotoOnThisPhone } from '@/lib/offline/save-phone-photo'
 import type { SaleSiteGpsInput } from '@/lib/types/crm'
 
@@ -201,7 +201,10 @@ export function SiteVerificationPanel({
   }
 
   return (
-    <Panel title="Unit photo">
+    <Panel
+      title="Unit photo, latitude & longitude"
+      description="GPS is captured with the photo. Coordinates must be unique even inside the same compound."
+    >
       <div className="space-y-3">
         <input
           ref={cameraRef}
@@ -314,6 +317,19 @@ export function SiteVerificationPanel({
             </button>
           </div>
         )}
+
+        {gps ? (
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            <div className="rounded-lg border border-border/60 bg-secondary/20 px-3 py-2">
+              <p className="text-xs text-muted-foreground">Latitude</p>
+              <p className="font-mono text-sm">{formatGpsCoord(gps.latitude, 12)}</p>
+            </div>
+            <div className="rounded-lg border border-border/60 bg-secondary/20 px-3 py-2">
+              <p className="text-xs text-muted-foreground">Longitude</p>
+              <p className="font-mono text-sm">{formatGpsCoord(gps.longitude, 12)}</p>
+            </div>
+          </div>
+        ) : null}
 
         {gps?.out_of_area && (
           <div className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">

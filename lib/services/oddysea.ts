@@ -17,7 +17,11 @@ import {
   SUBSIDY_LABELS,
   type SubsidyLevel,
 } from '@/lib/constants/deployment-areas'
-import { composeDaresAddress, mapToOdysseyCategory } from '@/lib/constants/dares'
+import {
+  composeDaresAddress,
+  mapToOdysseyCategory,
+  normalizeDaresTypeOfPayment,
+} from '@/lib/constants/dares'
 import { normalizeNigerianPhone } from '@/lib/sms/bulksms'
 import {
   parseDashboardFilters,
@@ -366,10 +370,34 @@ export async function getOddyseaReport(filters: OddyseaFilters): Promise<Oddysea
       payment_date: paymentDate,
       model: unit.model_number || '',
       pv_capacity: unit.pv_capacity_wp || 0,
-      type_of_payment: row.sale.paymentType === 'full' ? 'Outright' : 'Installment',
+      type_of_payment: normalizeDaresTypeOfPayment(
+        row.sale.daresTypeOfPayment,
+        row.sale.paymentType
+      ),
       retail_cost_ngn: row.sale.retailCostNgn || row.sale.totalAmount,
       cost_to_end_user_ngn: row.sale.costToEndUserNgn || row.sale.totalAmount,
-      contract_duration: row.sale.paymentType === 'full' ? '0' : String(row.sale.installmentWeeks || 0),
+      payment_plan: row.sale.daresPaymentPlan || (row.sale.paymentType === 'full' ? 'Full Payment' : 'Custom Installment'),
+      downpayment_amount_ngn: row.sale.downpaymentAmountNgn || 0,
+      installment_amount_ngn:
+        row.sale.paymentType === 'full'
+          ? 0
+          : Math.max(
+              0,
+              (row.sale.costToEndUserNgn || row.sale.totalAmount) - (row.sale.downpaymentAmountNgn || 0)
+            ),
+      contract_duration:
+        row.sale.paymentType === 'full'
+          ? '0'
+          : row.sale.planEndDate
+            ? `${Math.max(
+                1,
+                Math.round(
+                  (new Date(row.sale.planEndDate).getTime() -
+                    (row.sale.date instanceof Date ? row.sale.date : new Date(row.sale.date)).getTime()) /
+                    (30 * 86400000)
+                )
+              )} months`
+            : `${Math.max(1, Math.ceil((row.sale.installmentWeeks || 4) / 4))} months`,
     }))
   })
 

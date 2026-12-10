@@ -87,11 +87,13 @@ const saleSchema = z
     discount_percent: z.coerce.number().min(0).max(100),
     transport_cost: z.coerce.number().min(0),
     notes: z.string(),
+    date: z.string().optional(),
     dares_type_of_payment: z.string().min(1, 'Select type of payment'),
     dares_payment_plan: z.string().min(1, 'Select payment plan'),
     retail_cost_ngn: z.coerce.number().min(0).optional(),
     cost_to_end_user_ngn: z.coerce.number().min(1, 'Enter cost to end user'),
     downpayment_amount_ngn: z.coerce.number().min(0).optional().default(0),
+    installment_amount_ngn: z.coerce.number().min(0).optional().default(0),
     items: z
       .array(
         z.object({
@@ -123,10 +125,11 @@ const saleSchema = z
   .refine(
     (data) =>
       data.payment_type !== 'installment' ||
-      (data.installment_interval_days != null && Boolean(data.plan_end_date?.trim())),
+      (data.installment_interval_days != null &&
+        (data.installment_amount_ngn || 0) > 0),
     {
-      message: 'Choose payment interval and plan end date for installment sales',
-      path: ['plan_end_date'],
+      message: 'Enter installment amount and collection interval for PAYGO',
+      path: ['installment_amount_ngn'],
     }
   )
 

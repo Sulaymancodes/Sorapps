@@ -16,6 +16,8 @@ import {
   serialDuplicates,
 } from '@/lib/offline/check-draft-duplicates'
 import { soldSerialMessage } from '@/lib/utils/serial'
+import { intervalDaysForPaymentPlan, normalizeDaresTypeOfPayment } from '@/lib/constants/dares'
+import { parseDateInput, previewPaygoPlan, toDateInputValue, todayInLagos } from '@/lib/paygo/schedule'
 import { consumeUnlocksLocally } from '@/lib/offline/unlock-pool'
 import { refreshUnlockPoolSnapshot } from '@/lib/offline/sync-unlock-pool'
 
@@ -89,14 +91,14 @@ async function syncOneSaleDraft(draft: SaleDraft) {
           name: nc.name.trim(),
           email: nc.email.trim(),
           phone: nc.phone.trim(),
-          alternate_phone: '',
+          alternate_phone: nc.alternate_phone.trim(),
           nin: nc.nin,
           bvn: nc.bvn,
           address: '',
-          address_house_number: nc.address_house_number.trim(),
-          address_building_features: nc.address_building_features.trim(),
-          address_street: nc.address_street.trim(),
-          address_landmark: nc.address_landmark.trim(),
+          address_house_number: (nc.address_house_number || '').trim(),
+          address_building_features: (nc.address_building_features || '').trim(),
+          address_street: (nc.address_street || '').trim(),
+          address_landmark: (nc.address_landmark || '').trim(),
           city: nc.city.trim(),
           state: nc.state.trim(),
           lga: nc.lga.trim(),
@@ -119,23 +121,49 @@ async function syncOneSaleDraft(draft: SaleDraft) {
   const documents = await uploadPendingDocuments(draft.documents)
   const gps = draft.siteGps
   const costToEndUser = Number(values.cost_to_end_user_ngn) || 0
-  const downpayment = costToEndUser
+  const typeOfPayment = normalizeDaresTypeOfPayment(
+    values.dares_type_of_payment,
+    values.payment_type
+  )
+  const isPaygo = typeOfPayment === 'Installment'
+  const interval =
+    intervalDaysForPaymentPlan(values.dares_payment_plan) ??
+    Math.max(1, Math.round(Number(values.installment_interval_days) || 7))
+  const downpayment = isPaygo
+    ? Math.max(0, Math.round(Number(values.downpayment_amount_ngn) || 0))
+    : costToEndUser
+  const installmentAmount = isPaygo
+    ? Math.max(0, Math.round(Number(values.installment_amount_ngn) || 0))
+    : 0
+  const paygoPreview = isPaygo
+    ? previewPaygoPlan({
+        total: costToEndUser,
+        downpayment,
+        installmentAmount,
+        intervalDays: interval,
+        startDate: values.payment_date?.trim()
+          ? parseDateInput(values.payment_date)
+          : todayInLagos(),
+      })
+    : null
 
   const result = await createSaleAction({
     customer_id: customerId,
     new_customer: newCustomer,
-    payment_type: 'full',
+    payment_type: isPaygo ? 'installment' : 'full',
     payment_method: values.payment_method,
-    installment_interval_days: undefined,
-    plan_end_date: undefined,
+    installment_interval_days: isPaygo ? interval : undefined,
+    plan_end_date: paygoPreview ? toDateInputValue(paygoPreview.last_due) : undefined,
     discount_percent: 0,
     transport_cost: 0,
     notes: '',
-    dares_type_of_payment: values.dares_type_of_payment.trim(),
+    date: values.payment_date || undefined,
+    dares_type_of_payment: typeOfPayment,
     dares_payment_plan: values.dares_payment_plan.trim(),
     retail_cost_ngn: Number(values.retail_cost_ngn) || 0,
     cost_to_end_user_ngn: costToEndUser,
     downpayment_amount_ngn: downpayment,
+    installment_amount_ngn: installmentAmount,
     items: values.items
       .filter((item) => item.product_id)
       .map((item) => ({

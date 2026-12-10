@@ -240,6 +240,18 @@ export function CustomerForm({
       setError('city', { message: 'Enter a city' })
       return
     }
+    if (!(values.address_building_features || '').trim()) {
+      setError('address_building_features', { message: 'Enter distinct building features' })
+      return
+    }
+    if (!(values.address_street || '').trim()) {
+      setError('address_street', { message: 'Enter street name or identifying features' })
+      return
+    }
+    if (!(values.address_landmark || '').trim()) {
+      setError('address_landmark', { message: 'Enter the nearest landmark' })
+      return
+    }
     if (
       !values.state.trim() ||
       (!(NIGERIAN_STATES as readonly string[]).includes(values.state) &&
@@ -268,10 +280,10 @@ export function CustomerForm({
       nin: values.nin?.trim() || '',
       bvn: values.bvn?.trim() || '',
       address: '',
-      address_house_number: '',
-      address_building_features: '',
-      address_street: '',
-      address_landmark: '',
+      address_house_number: (values.address_house_number || '').trim(),
+      address_building_features: (values.address_building_features || '').trim(),
+      address_street: (values.address_street || '').trim(),
+      address_landmark: (values.address_landmark || '').trim(),
       city: values.city.trim(),
       lga: values.lga?.trim() || '',
       gender: (values.gender || '').trim(),
@@ -598,6 +610,33 @@ export function CustomerForm({
             <Label htmlFor="city">City</Label>
             <Input id="city" placeholder="Lagos" {...register('city')} />
             {errors.city && <p className="mt-1 text-xs text-destructive">{errors.city.message}</p>}
+          </div>
+
+          <div className="md:col-span-2 grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div>
+              <Label htmlFor="address_house_number">House number</Label>
+              <Input
+                id="address_house_number"
+                placeholder="Where applicable"
+                {...register('address_house_number')}
+              />
+            </div>
+            <div>
+              <Label htmlFor="address_building_features">Distinct building features</Label>
+              <Input
+                id="address_building_features"
+                placeholder="e.g. painted bungalow, zinc roof"
+                {...register('address_building_features')}
+              />
+            </div>
+            <div>
+              <Label htmlFor="address_street">Street name or identifying features</Label>
+              <Input id="address_street" {...register('address_street')} />
+            </div>
+            <div>
+              <Label htmlFor="address_landmark">Nearest landmark</Label>
+              <Input id="address_landmark" {...register('address_landmark')} />
+            </div>
           </div>
 
           <div>
